@@ -103,8 +103,9 @@ mode = "none"
   essential context that cannot fit in the subject.
 - The message is the only thing printed to stdout; diagnostics go to stderr and
   failures exit non-zero, so `git commit -m "$(lede generate)"` composes safely.
-- Diffs larger than 64 KiB are truncated (the full staged file list is always
-  sent, so the model still sees the commit's scope).
+- Diffs larger than 64 KiB are truncated, with the largest files last (the
+  full staged file list is always sent, so the model still sees the commit's
+  scope).
 
 ## Acknowledgements
 

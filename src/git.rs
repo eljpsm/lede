@@ -97,6 +97,20 @@ fn truncate_diff(diff: String, max: usize) -> String {
     if diff.len() <= max {
         return diff;
     }
+    // Files up to an eighth of `max` in git's order, then the larger ones by
+    // size, so neither a lock file nor many small files push out the code.
+    // Only a file header can start with "diff --git": content is prefixed.
+    let mut files = Vec::new();
+    let mut rest = diff.as_str();
+    while let Some(newline) = rest.find("\ndiff --git ") {
+        let (file, tail) = rest.split_at(newline + 1);
+        files.push(file);
+        rest = tail;
+    }
+    files.push(rest);
+    files.sort_by_key(|file| file.len().max(max / 8));
+    let diff = files.concat();
+
     let mut end = max;
     while !diff.is_char_boundary(end) {
         end -= 1;
@@ -128,6 +142,21 @@ mod tests {
         assert!(out.starts_with(&"a".repeat(50)));
         assert!(!out.contains("line two"));
         assert!(out.contains("[diff truncated"));
+    }
+
+    #[test]
+    fn truncation_cuts_the_largest_file() {
+        let large = format!("diff --git large\n{}", "+line\n".repeat(20));
+        let small = "diff --git small\n+diff --git text\n";
+        let out = truncate_diff(format!("{large}{small}"), 80);
+        assert!(out.starts_with(&format!("{small}diff --git large\n+line\n")));
+    }
+
+    #[test]
+    fn truncation_keeps_small_files_in_order() {
+        let code = "diff --git code\n+fn\n";
+        let diff = format!("{code}{}", "diff --git snap\n".repeat(20));
+        assert!(truncate_diff(diff, 160).starts_with(code));
     }
 
     #[test]
