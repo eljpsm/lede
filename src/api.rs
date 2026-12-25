@@ -41,7 +41,7 @@ struct ChoiceMessage {
 }
 
 /// The error shape most providers return. Parsed best-effort: a body that
-/// is something else falls back to its first line.
+/// is something else is shown as it is, up to 500 characters.
 #[derive(Deserialize)]
 struct ApiError {
     error: ApiErrorBody,
@@ -98,18 +98,21 @@ pub(crate) fn chat(
     {
         anyhow::bail!("{url} redirects to {location:?} (check base_url)");
     }
-    if !status.is_success() {
-        let body = response.body_mut().read_to_string().unwrap_or_default();
-        let detail = serde_json::from_str::<ApiError>(&body)
-            .map(|parsed| parsed.error.message)
-            .unwrap_or_else(|_| body.lines().next().unwrap_or_default().trim().to_owned());
-        anyhow::bail!("API error (HTTP {}): {}", status.as_u16(), detail);
-    }
-
-    let parsed: ChatResponse = response
+    let body = response
         .body_mut()
-        .read_json()
-        .context("failed to parse API response")?;
+        .read_to_vec()
+        .with_context(|| format!("failed to read API response (HTTP {})", status.as_u16()))?;
+    // Some providers report an error with status 200.
+    let parsed = match serde_json::from_slice::<ChatResponse>(&body) {
+        Ok(parsed) if status.is_success() => parsed,
+        _ => {
+            let text = String::from_utf8_lossy(&body);
+            let detail = serde_json::from_str::<ApiError>(&text)
+                .map(|parsed| parsed.error.message)
+                .unwrap_or_else(|_| text.trim().chars().take(500).collect());
+            anyhow::bail!("API error (HTTP {}): {detail}", status.as_u16());
+        }
+    };
     let content = parsed
         .choices
         .into_iter()

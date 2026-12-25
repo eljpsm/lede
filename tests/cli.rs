@@ -375,7 +375,24 @@ fn a_redirect_is_an_error_not_a_second_request() {
 }
 
 #[test]
-fn a_non_json_error_body_falls_back_to_its_first_line() {
+fn an_error_with_status_200_reports_its_message() {
+    let tree = TempTree::new("error-200");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let error = r#"{"error": {"message": "Provider returned error", "code": 502}}"#;
+    let (port, _server) = mock_server(vec![(200, error.to_owned())]);
+
+    let output = lede(&tree, port, &[]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("API error (HTTP 200): Provider returned error"),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+}
+
+#[test]
+fn a_non_json_error_body_is_shown_as_it_is() {
     let tree = TempTree::new("plain-error");
     tree.stage_file("lib.rs", "fn main() {}\n");
     let (port, _server) = mock_server(vec![(502, "upstream exploded\ndetails\n".to_owned())]);
@@ -384,7 +401,7 @@ fn a_non_json_error_body_falls_back_to_its_first_line() {
 
     assert!(!output.status.success());
     assert!(
-        stderr_of(&output).contains("API error (HTTP 502): upstream exploded"),
+        stderr_of(&output).contains("API error (HTTP 502): upstream exploded\ndetails\n"),
         "stderr: {}",
         stderr_of(&output)
     );
