@@ -98,6 +98,7 @@ struct Request {
 }
 
 /// Serve one canned (status, body) per accepted connection, then stop.
+/// Every response has a Location, which only a 3xx status gives a meaning.
 /// Returns the port and a handle yielding the requests received, so tests
 /// can assert on what actually left for the API.
 fn mock_server(responses: Vec<(u16, String)>) -> (u16, JoinHandle<Vec<Request>>) {
@@ -110,6 +111,7 @@ fn mock_server(responses: Vec<(u16, String)>) -> (u16, JoinHandle<Vec<Request>>)
             requests.push(read_request(&mut stream));
             let response = format!(
                 "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n\
+                 Location: https://moved.test/v1\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_body.len(),
                 response_body,
@@ -322,6 +324,22 @@ fn a_failed_retry_still_truncates() {
     assert!(long.starts_with(subject));
 }
 
+// Without its SOCKS feature ureq ignores the variable and connects directly.
+#[test]
+fn a_socks_proxy_is_not_bypassed() {
+    let tree = TempTree::new("socks");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, _server) = mock_server(vec![chat_response("Add lib module")]);
+
+    // Nothing listens on port 1, so the proxy is down.
+    let output = generate(&tree, port)
+        .env("ALL_PROXY", "socks5://127.0.0.1:1")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+}
+
 #[test]
 fn an_api_error_reports_status_and_message() {
     let tree = TempTree::new("api-error");
@@ -341,7 +359,40 @@ fn an_api_error_reports_status_and_message() {
 }
 
 #[test]
-fn a_non_json_error_body_falls_back_to_its_first_line() {
+fn a_redirect_is_an_error_not_a_second_request() {
+    let tree = TempTree::new("redirect");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, _server) = mock_server(vec![(302, String::new())]);
+
+    let output = lede(&tree, port, &[]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("redirects to \"https://moved.test/v1\""),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+}
+
+#[test]
+fn an_error_with_status_200_reports_its_message() {
+    let tree = TempTree::new("error-200");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let error = r#"{"error": {"message": "Provider returned error", "code": 502}}"#;
+    let (port, _server) = mock_server(vec![(200, error.to_owned())]);
+
+    let output = lede(&tree, port, &[]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("API error (HTTP 200): Provider returned error"),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+}
+
+#[test]
+fn a_non_json_error_body_is_shown_as_it_is() {
     let tree = TempTree::new("plain-error");
     tree.stage_file("lib.rs", "fn main() {}\n");
     let (port, _server) = mock_server(vec![(502, "upstream exploded\ndetails\n".to_owned())]);
@@ -350,7 +401,7 @@ fn a_non_json_error_body_falls_back_to_its_first_line() {
 
     assert!(!output.status.success());
     assert!(
-        stderr_of(&output).contains("API error (HTTP 502): upstream exploded"),
+        stderr_of(&output).contains("API error (HTTP 502): upstream exploded\ndetails\n"),
         "stderr: {}",
         stderr_of(&output)
     );
@@ -371,6 +422,26 @@ fn an_empty_reply_is_an_error() {
         "stderr: {}",
         stderr_of(&output)
     );
+}
+
+#[test]
+fn a_reply_cut_short_is_an_error() {
+    let tree = TempTree::new("cut-short");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    for reason in ["length", "content_filter", "error"] {
+        let (status, body) = chat_response("Add lib module with the");
+        let (port, _server) = mock_server(vec![(status, body.replace("stop", reason))]);
+
+        let output = lede(&tree, port, &[]);
+
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr_of(&output).contains(&format!("finish_reason {reason}")),
+            "stderr: {}",
+            stderr_of(&output)
+        );
+    }
 }
 
 #[test]
