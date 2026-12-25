@@ -21,7 +21,10 @@ pub(crate) struct StagedChange {
 }
 
 fn run(args: &[&str]) -> anyhow::Result<String> {
+    // The defaults escape non-ASCII paths, and `diff.relative` hides staged
+    // files outside the current directory.
     let output = Command::new("git")
+        .args(["-c", "core.quotePath=false", "-c", "diff.relative=false"])
         .args(args)
         .output()
         .context("failed to run git; is it installed?")?;

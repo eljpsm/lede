@@ -426,6 +426,34 @@ fn a_rename_has_both_paths_in_its_summary() {
 }
 
 #[test]
+fn a_unicode_path_is_kept() {
+    let tree = TempTree::new("unicode");
+    tree.stage_file("caf\u{e9}.txt", "coffee\n");
+
+    let message = described(&tree);
+
+    assert!(message.starts_with("Staged files:\nA\tcaf\u{e9}.txt\n"));
+    assert!(message.contains("+++ b/caf\u{e9}.txt\n"));
+}
+
+#[test]
+fn a_subdirectory_still_sees_every_staged_file() {
+    let tree = TempTree::new("subdirectory");
+    git(&tree, &["config", "diff.relative", "true"]);
+    std::fs::create_dir(tree.repo().join("docs")).unwrap();
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, server) = mock_server(vec![chat_response("Add lib module")]);
+
+    let output = generate(&tree, port)
+        .current_dir(tree.repo().join("docs"))
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "stderr: {}", stderr_of(&output));
+    assert!(server.join().unwrap()[0].body.contains("A\\tlib.rs"));
+}
+
+#[test]
 fn a_large_staged_patch_is_truncated() {
     let tree = TempTree::new("large");
     tree.stage_file("large.txt", &"line\n".repeat(20_000));
