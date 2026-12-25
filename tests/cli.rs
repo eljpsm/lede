@@ -506,21 +506,27 @@ fn a_non_repository_fails_before_config_loading() {
 // OPENAI_API_KEY is set for other tools here. An [auth] table that does not
 // name it must not send it.
 #[test]
-fn the_key_command_supplies_the_key() {
+fn the_key_command_prompts_and_supplies_the_key() {
     let tree = TempTree::new("key-cmd");
     tree.stage_file("lib.rs", "fn main() {}\n");
     std::fs::create_dir_all(tree.config_dir()).unwrap();
     std::fs::write(
         tree.config_dir().join("config.toml"),
-        "[auth]\nmode = \"bearer\"\ncommand = \"echo key-from-command\"\n",
+        "[auth]\nmode = \"bearer\"\ncommand = \"echo Password: >&2; read key; echo $key\"\n",
     )
     .unwrap();
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
+    let typed = tree.home().join("typed");
+    std::fs::write(&typed, "key-from-command\n").unwrap();
 
-    let output = lede(&tree, port, &[]);
+    let output = generate(&tree, port)
+        .stdin(std::fs::File::open(typed).unwrap())
+        .output()
+        .unwrap();
 
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
     assert_eq!(stdout_of(&output), "Add lib module\n");
+    assert!(stderr_of(&output).contains("Password:"));
     let requests = server.join().unwrap();
     assert!(
         requests[0]

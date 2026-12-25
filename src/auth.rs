@@ -7,6 +7,8 @@
 //! To add a mode, add an `AuthConfig` variant, a matching `Authorization`
 //! carrier, an arm in `resolve`, and the header handling in `api::chat`.
 
+use std::process::{Command, Stdio};
+
 use anyhow::Context;
 use serde::Deserialize;
 
@@ -64,9 +66,8 @@ pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
 /// can vary the environment without touching process-wide state.
 ///
 /// The command runs through `sh -c`, so arguments and pipes work without
-/// lede doing any word splitting of its own. Its stdin is closed, but a
-/// tool that prompts on the controlling terminal (a pinentry, a keyring
-/// unlock) still can; lede waits for it, so that is not a hang.
+/// lede doing any word splitting of its own. It keeps stdin and stderr, as
+/// in `$(...)`, so it can prompt.
 fn resolve_bearer(
     env: Option<&str>,
     command: Option<&str>,
@@ -83,14 +84,15 @@ fn resolve_bearer(
             None => anyhow::bail!("no API key configured (set auth.env or auth.command)"),
         }
     };
-    let output = std::process::Command::new("sh")
+    let output = Command::new("sh")
         .arg("-c")
         .arg(command)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("failed to run auth command {command:?}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("auth command {command:?} failed: {}", stderr.trim());
+        anyhow::bail!("auth command {command:?} failed: {}", output.status);
     }
     first_line(&String::from_utf8_lossy(&output.stdout))
         .map(str::to_owned)
@@ -104,8 +106,8 @@ fn first_line(text: &str) -> Option<&str> {
 }
 
 // Shell one-liners (`echo`, `printf`, `true`) stand in for the user's real
-// secret manager: the contract under test is stdout, stderr, and exit
-// status, which is all resolve_bearer ever sees of the real one.
+// secret manager: the contract under test is stdout and exit status, which
+// is all resolve_bearer ever sees of the real one.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,16 +151,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_command_reports_its_stderr() {
-        let err = resolve_bearer(
-            Some("OPENAI_API_KEY"),
-            Some("echo broken vault >&2; exit 1"),
-            None,
-        )
-        .unwrap_err();
-        let rendered = format!("{err:#}");
-        assert!(rendered.contains("auth command"), "{rendered}");
-        assert!(rendered.contains("broken vault"), "{rendered}");
+    fn a_failing_command_is_an_error_whatever_it_prints() {
+        let err = resolve_bearer(None, Some("echo locked; exit 3"), None).unwrap_err();
+        assert!(format!("{err:#}").contains("exit status: 3"), "{err:#}");
     }
 
     #[test]
