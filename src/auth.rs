@@ -72,8 +72,8 @@ fn resolve_bearer(
     command: Option<&str>,
     env_value: Option<String>,
 ) -> anyhow::Result<String> {
-    if let Some(key) = env_value.filter(|key| !key.trim().is_empty()) {
-        return Ok(key);
+    if let Some(key) = env_value.as_deref().and_then(first_line) {
+        return Ok(key.to_owned());
     }
     let Some(command) = command.filter(|command| !command.trim().is_empty()) else {
         match env {
@@ -92,13 +92,15 @@ fn resolve_bearer(
         let stderr = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("auth command {command:?} failed: {}", stderr.trim());
     }
-    // Trimmed because nearly every secret tool prints a trailing newline,
-    // and a newline inside a header value would break the request.
-    let key = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if key.is_empty() {
-        anyhow::bail!("auth command {command:?} printed nothing");
-    }
-    Ok(key)
+    first_line(&String::from_utf8_lossy(&output.stdout))
+        .map(str::to_owned)
+        .with_context(|| format!("auth command {command:?} printed nothing"))
+}
+
+/// The key is the first line, as for `pass -c`: a password manager entry may
+/// hold notes below it, and a newline in a header value breaks the request.
+fn first_line(text: &str) -> Option<&str> {
+    text.trim().lines().next()
 }
 
 // Shell one-liners (`echo`, `printf`, `true`) stand in for the user's real
@@ -121,7 +123,7 @@ mod tests {
         let key = resolve_bearer(
             Some("OPENAI_API_KEY"),
             Some("echo from-command"),
-            Some("from-env".to_owned()),
+            Some("from-env\r\n".to_owned()),
         );
         assert_eq!(key.unwrap(), "from-env");
     }
@@ -137,8 +139,12 @@ mod tests {
     }
 
     #[test]
-    fn the_command_key_is_trimmed() {
-        let key = resolve_bearer(Some("OPENAI_API_KEY"), Some("printf ' key \\n'"), None);
+    fn the_command_key_is_its_first_line() {
+        let key = resolve_bearer(
+            Some("OPENAI_API_KEY"),
+            Some("printf ' key\\nuser: me\\n'"),
+            None,
+        );
         assert_eq!(key.unwrap(), "key");
     }
 
