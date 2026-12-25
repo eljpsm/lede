@@ -425,6 +425,26 @@ fn an_empty_reply_is_an_error() {
 }
 
 #[test]
+fn a_reply_cut_short_is_an_error() {
+    let tree = TempTree::new("cut-short");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    for reason in ["length", "content_filter", "error"] {
+        let (status, body) = chat_response("Add lib module with the");
+        let (port, _server) = mock_server(vec![(status, body.replace("stop", reason))]);
+
+        let output = lede(&tree, port, &[]);
+
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr_of(&output).contains(&format!("finish_reason {reason}")),
+            "stderr: {}",
+            stderr_of(&output)
+        );
+    }
+}
+
+#[test]
 fn a_reply_with_no_choices_is_an_error() {
     let tree = TempTree::new("no-choices");
     tree.stage_file("lib.rs", "fn main() {}\n");

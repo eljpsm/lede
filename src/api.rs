@@ -33,6 +33,7 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct Choice {
     message: ChoiceMessage,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,14 +114,17 @@ pub(crate) fn chat(
             anyhow::bail!("API error (HTTP {}): {detail}", status.as_u16());
         }
     };
-    let content = parsed
+    let choice = parsed
         .choices
         .into_iter()
         .next()
-        .context("API returned no choices")?
-        .message
-        .content
-        .unwrap_or_default();
+        .context("API returned no choices")?;
+    // Bad reasons are listed because providers name the good ones freely.
+    if let Some(reason @ ("length" | "content_filter" | "error")) = choice.finish_reason.as_deref()
+    {
+        anyhow::bail!("API cut the reply short (finish_reason {reason})");
+    }
+    let content = choice.message.content.unwrap_or_default();
     if content.trim().is_empty() {
         anyhow::bail!("API returned an empty message");
     }
