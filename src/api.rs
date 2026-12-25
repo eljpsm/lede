@@ -57,7 +57,8 @@ struct ApiErrorBody {
 /// TCP and TLS handshake.
 ///
 /// status-as-error is off because a non-2xx body carries the provider's
-/// own error message, which beats a bare status code on stderr. The
+/// own error message, which beats a bare status code on stderr. Redirects
+/// are off because following one drops the key and the body. The
 /// global timeout is generous for slow local models but still ends a hung
 /// provider; without one, `git commit -m "$(lede generate)"` blocks forever.
 /// The connect timeout is short because ureq tries one address at a time, so
@@ -65,6 +66,7 @@ struct ApiErrorBody {
 pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(120)))
         .timeout_connect(Some(Duration::from_secs(10)))
         .build()
@@ -91,6 +93,11 @@ pub(crate) fn chat(
         .with_context(|| format!("request to {url} failed"))?;
 
     let status = response.status();
+    if status.is_redirection()
+        && let Some(location) = response.headers().get("location")
+    {
+        anyhow::bail!("{url} redirects to {location:?} (check base_url)");
+    }
     if !status.is_success() {
         let body = response.body_mut().read_to_string().unwrap_or_default();
         let detail = serde_json::from_str::<ApiError>(&body)

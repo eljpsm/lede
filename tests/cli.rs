@@ -98,6 +98,7 @@ struct Request {
 }
 
 /// Serve one canned (status, body) per accepted connection, then stop.
+/// Every response has a Location, which only a 3xx status gives a meaning.
 /// Returns the port and a handle yielding the requests received, so tests
 /// can assert on what actually left for the API.
 fn mock_server(responses: Vec<(u16, String)>) -> (u16, JoinHandle<Vec<Request>>) {
@@ -110,6 +111,7 @@ fn mock_server(responses: Vec<(u16, String)>) -> (u16, JoinHandle<Vec<Request>>)
             requests.push(read_request(&mut stream));
             let response = format!(
                 "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n\
+                 Location: https://moved.test/v1\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_body.len(),
                 response_body,
@@ -351,6 +353,22 @@ fn an_api_error_reports_status_and_message() {
     assert!(output.stdout.is_empty());
     assert!(
         stderr_of(&output).contains("API error (HTTP 401): Incorrect API key provided"),
+        "stderr: {}",
+        stderr_of(&output)
+    );
+}
+
+#[test]
+fn a_redirect_is_an_error_not_a_second_request() {
+    let tree = TempTree::new("redirect");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, _server) = mock_server(vec![(302, String::new())]);
+
+    let output = lede(&tree, port, &[]);
+
+    assert!(!output.status.success());
+    assert!(
+        stderr_of(&output).contains("redirects to \"https://moved.test/v1\""),
         "stderr: {}",
         stderr_of(&output)
     );
