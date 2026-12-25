@@ -67,7 +67,7 @@ fn generate(
     base_url: Option<String>,
     system_prompt: Option<PathBuf>,
 ) -> anyhow::Result<String> {
-    let change = git::staged_change(Path::new("."))?;
+    let change = git::staged_change()?;
 
     let loaded = config::load(system_prompt.as_deref())?;
     for path in &loaded.created {
