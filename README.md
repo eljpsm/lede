@@ -89,6 +89,14 @@ model = "qwen2.5-coder"
 mode = "none"
 ```
 
+`--system-prompt FILE` replaces the prompt for one run. To give one project its
+own, such as for conventional commits, copy `prompt.txt`, edit the copy, and set
+the alias in that project:
+
+```sh
+git config alias.ai '!f() { m=$(lede generate --system-prompt ~/.config/lede/conventional.txt "$@") && git commit -m "$m"; }; f'
+```
+
 ## Behavior
 
 - Only the **staged** diff is sent (`git diff --cached`); lede errors if nothing
