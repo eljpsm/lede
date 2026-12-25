@@ -8,7 +8,7 @@ build:
 
 # Install lede onto PATH (~/.cargo/bin).
 install:
-	cargo install --path .
+	cargo install --locked --path .
 
 # Run everything: unit + CLI.
 test:
