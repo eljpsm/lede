@@ -322,6 +322,22 @@ fn a_failed_retry_still_truncates() {
     assert!(long.starts_with(subject));
 }
 
+// Without its SOCKS feature ureq ignores the variable and connects directly.
+#[test]
+fn a_socks_proxy_is_not_bypassed() {
+    let tree = TempTree::new("socks");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, _server) = mock_server(vec![chat_response("Add lib module")]);
+
+    // Nothing listens on port 1, so the proxy is down.
+    let output = generate(&tree, port)
+        .env("ALL_PROXY", "socks5://127.0.0.1:1")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+}
+
 #[test]
 fn an_api_error_reports_status_and_message() {
     let tree = TempTree::new("api-error");
