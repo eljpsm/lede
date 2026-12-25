@@ -35,8 +35,10 @@ fn run(args: &[&str]) -> anyhow::Result<String> {
 /// One view of the staged change. `--raw --patch` emits the complete file
 /// metadata and patch from one index read, so the two cannot describe
 /// different staged states. `--no-ext-diff` guards against user diff tools
-/// and `-M` collapses renames, so a moved file does not bloat the diff
-/// with its whole contents.
+/// and `--no-textconv` against filters that decrypt a staged file for
+/// display. `--submodule=short` keeps git from starting a second diff inside
+/// a submodule, which would run them there. `-M` collapses renames, so a moved
+/// file does not bloat the diff with its whole contents.
 ///
 /// The `split_once` leans on git's fixed output shape for this flag pair:
 /// the raw entries, one blank line, then the patch.
@@ -50,6 +52,8 @@ pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
         "--patch",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
         "-M",
     ])?;
     if out.is_empty() {

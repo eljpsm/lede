@@ -433,15 +433,30 @@ fn a_large_staged_patch_is_truncated() {
     assert!(described(&tree).ends_with("[diff truncated: showing first 64 KiB of 118 KiB]"));
 }
 
-// Colors and diff tools from the user's git config would garble the diff.
+// Colors and diff tools from the user's git config would garble the diff. A
+// textconv can decrypt a file that is staged encrypted.
 #[test]
 fn user_diff_settings_do_not_reach_the_model() {
     let tree = TempTree::new("diff-config");
     git(&tree, &["config", "color.diff", "always"]);
     git(&tree, &["config", "diff.external", "false"]);
+    git(&tree, &["config", "diff.secret.textconv", "echo decrypted"]);
+    std::fs::write(tree.repo().join(".git/info/attributes"), "* diff=secret").unwrap();
     tree.stage_file("lib.rs", "fn main() {}\n");
 
     assert!(described(&tree).ends_with("\n+fn main() {}\n"));
+}
+
+#[test]
+fn a_submodule_is_described_by_its_commit() {
+    let tree = TempTree::new("submodule");
+    git(&tree, &["config", "diff.submodule", "diff"]);
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    git(&tree, &["commit", "-qm", "init"]);
+    git(&tree, &["clone", "-q", ".", "sub"]);
+    git(&tree, &["add", "sub"]);
+
+    assert!(described(&tree).contains("\n+Subproject commit "));
 }
 
 #[test]
