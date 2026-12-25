@@ -96,6 +96,12 @@ struct Request {
     body: String,
 }
 
+impl Request {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+}
+
 /// Serve one canned (status, body) per accepted connection, then stop.
 /// Every response has a Location, which only a 3xx status gives a meaning.
 /// Returns the port and a handle yielding the requests received, so tests
@@ -174,9 +180,10 @@ fn generate(tree: &TempTree, port: u16) -> Command {
 /// The same with `auth` as the [auth] table.
 fn generate_with_auth(tree: &TempTree, port: u16, auth: &str) -> Command {
     std::fs::create_dir_all(tree.config_dir()).unwrap();
+    // The trailing slash must not double up in the request path.
     std::fs::write(
         tree.config_dir().join("config.toml"),
-        format!("base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"llama3\"\n{auth}"),
+        format!("base_url = \"http://127.0.0.1:{port}/v1/\"\nmodel = \"llama3\"\n{auth}"),
     )
     .unwrap();
     let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));
@@ -193,8 +200,7 @@ fn described(tree: &TempTree) -> String {
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
     let output = lede(tree, port, &[]);
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
-    let body = &server.join().unwrap()[0].body;
-    let request: serde_json::Value = serde_json::from_str(body).unwrap();
+    let request = server.join().unwrap()[0].json();
     request["messages"][1]["content"].as_str().unwrap().into()
 }
 
@@ -210,16 +216,17 @@ fn stderr_of(output: &Output) -> String {
 fn a_staged_change_yields_one_formatted_message_on_stdout() {
     let tree = TempTree::new("happy-path");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    let (port, server) = mock_server(vec![chat_response(
-        "Add lib module\n\nStub out the entry point.",
-    )]);
+    let words = ["word"; 20].join(" ");
+    let (port, server) = mock_server(vec![chat_response(&format!(
+        "```\nAdd lib module\n\n{words}\n```"
+    ))]);
 
     let output = lede(&tree, port, &[]);
 
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
     assert_eq!(
         stdout_of(&output),
-        "Add lib module\n\nStub out the entry point.\n"
+        format!("Add lib module\n\n{}\n{}\n", &words[..69], &words[70..])
     );
 
     // The missing prompt file was written, reported on stderr only.
@@ -227,14 +234,29 @@ fn a_staged_change_yields_one_formatted_message_on_stdout() {
 
     // The request carried the system prompt, the file list, and the diff.
     let requests = server.join().unwrap();
-    assert!(requests[0].body.contains("git commit messages"));
-    assert!(requests[0].body.contains("Staged files:"));
-    assert!(requests[0].body.contains("A\\tlib.rs"));
-    assert!(
-        requests[0]
-            .headers
-            .contains("authorization: bearer test-key")
-    );
+    let headers = &requests[0].headers;
+    assert!(headers.starts_with("post /v1/chat/completions "));
+    assert!(headers.contains("authorization: bearer test-key"));
+    let request = requests[0].json();
+    let system = request["messages"][0]["content"].as_str().unwrap();
+    assert!(system.starts_with("You write git commit messages."));
+    let user = request["messages"][1]["content"].as_str().unwrap();
+    assert!(user.starts_with("Staged files:\nA\tlib.rs\n\nStaged diff:\ndiff --git"));
+    assert!(user.ends_with("\n+fn main() {}\n"));
+}
+
+#[test]
+fn the_system_prompt_flag_reaches_the_request() {
+    let tree = TempTree::new("system-prompt");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    std::fs::write(tree.home().join("mine.txt"), "be brief").unwrap();
+    let (port, server) = mock_server(vec![chat_response("Add lib module")]);
+
+    let output = lede(&tree, port, &["--system-prompt", "../home/mine.txt"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr_of(&output));
+    let request = server.join().unwrap()[0].json();
+    assert_eq!(request["messages"][0]["content"], "be brief");
 }
 
 #[test]
@@ -261,7 +283,7 @@ fn an_overlong_subject_gets_one_retry() {
     let long = "Add a subject line that is way too long to pass the fifty character check";
     let (port, server) = mock_server(vec![
         chat_response(&format!("{long}\n\nWhy.")),
-        chat_response("Add lib module"),
+        chat_response("```\nAdd lib module\n```"),
     ]);
 
     let output = lede(&tree, port, &[]);
@@ -269,8 +291,9 @@ fn an_overlong_subject_gets_one_retry() {
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
     assert_eq!(stdout_of(&output), "Add lib module\n\nWhy.\n");
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 2);
-    let retry: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
+    let [first, retry] = [requests[0].json(), requests[1].json()];
+    assert_eq!(retry["messages"][0], first["messages"][0]);
+    assert_eq!(retry["messages"][1], first["messages"][1]);
     assert_eq!(retry["messages"][2]["content"], format!("{long}\n\nWhy."));
     assert!(requests[1].body.contains("limit is 50"));
 }
@@ -302,10 +325,7 @@ fn the_model_override_reaches_the_request() {
     let output = lede(&tree, port, &["-m", "qwen2.5-coder"]);
 
     assert!(output.status.success());
-    let requests = server.join().unwrap();
-    // Parsed rather than substring-matched: ureq pretty-prints its JSON,
-    // and the whitespace is not part of the contract.
-    let request: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
+    let request = server.join().unwrap()[0].json();
     assert_eq!(request["model"], "qwen2.5-coder");
 }
 
@@ -411,6 +431,17 @@ fn a_non_json_error_body_is_shown_as_it_is() {
         "stderr: {}",
         stderr_of(&output)
     );
+}
+
+#[test]
+fn an_unreachable_server_reports_the_url_and_the_reason() {
+    let tree = TempTree::new("unreachable");
+    tree.stage_file("lib.rs", "fn main() {}\n");
+
+    let stderr = stderr_of(&lede(&tree, 1, &[]));
+
+    assert!(stderr.contains("request to http://127.0.0.1:1/v1/chat/completions failed"));
+    assert!(stderr.contains("Connection refused"), "stderr: {stderr}");
 }
 
 #[test]
@@ -666,7 +697,8 @@ fn a_first_run_writes_the_default_files_and_names_the_missing_key() {
 /// OPENAI_API_KEY is present, which init's advisory check reports on.
 fn lede_init(tree: &TempTree, key: Option<&str>) -> Output {
     let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));
-    command.arg("init");
+    // Relative, so ignored in favor of $HOME/.config.
+    command.env("XDG_CONFIG_HOME", "relative").arg("init");
     if let Some(key) = key {
         command.env("OPENAI_API_KEY", key);
     }

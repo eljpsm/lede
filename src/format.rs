@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn sanitize_keeps_interior_quotes() {
-        assert_eq!(sanitize("Rename \"foo\" to bar"), "Rename \"foo\" to bar");
+        assert_eq!(sanitize("Rename foo to \"bar\""), "Rename foo to \"bar\"");
     }
 
     #[test]
@@ -271,11 +271,10 @@ mod tests {
     }
 
     #[test]
-    fn wrapping_holds_every_line_to_72() {
-        let body = "word ".repeat(30);
-        for line in wrap_body(&body).lines() {
-            assert!(line.chars().count() <= BODY_WIDTH, "too long: {line}");
-        }
+    fn wrapping_fills_a_line_to_72_and_no_further() {
+        let (a, b) = ("a".repeat(35), "b".repeat(36));
+        assert_eq!(wrap_body(&format!("{a} {b} c")), format!("{a} {b}\nc"));
+        assert_eq!(wrap_body(&format!("{a} {b}b")), format!("{a}\n{b}b"));
     }
 
     #[test]
