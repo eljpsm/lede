@@ -95,10 +95,9 @@ mode = "none"
 
 - Only the **staged** diff is sent (`git diff --cached`); lede errors if nothing
   is staged. Stage what you want described, then run it.
-- The 50/72 rule is enforced twice: the system prompt asks for it, and lede
-  verifies the output. An over-long subject gets one retry asking the model to
-  shorten (then a word-boundary truncation as a last resort), and body lines are
-  hard-wrapped at 72 columns.
+- lede holds the reply to the 50/72 rule. An over-long subject gets one retry
+  asking the model to shorten (then a word-boundary truncation as a last
+  resort), and body lines are hard-wrapped at 72 columns.
 - The default prompt asks for a subject only, even when several related files
   changed. It reserves bodies for large changes with distinct concerns, or
   essential context that cannot fit in the subject.

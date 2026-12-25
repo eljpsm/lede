@@ -1,7 +1,8 @@
 //! The 50/72 rule, enforced on whatever the model returns. The system
-//! prompt asks for the format, but asking is not enforcing: `app` runs the
-//! reply through `sanitize`, `parse`, the subject check, and `wrap_body`,
-//! so the printed message obeys the rule even when the model does not.
+//! prompt asks for a short subject, but asking is not enforcing: `app` runs
+//! the reply through `sanitize`, `parse`, the subject check, and
+//! `wrap_body`, so the printed message obeys the rule even when the model
+//! does not.
 
 pub(crate) const SUBJECT_LIMIT: usize = 50;
 pub(crate) const BODY_WIDTH: usize = 72;
