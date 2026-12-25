@@ -66,29 +66,19 @@ pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
         .split_once("\n\n")
         .context("failed to parse staged diff")?;
     Ok(StagedChange {
-        summary: raw_summary(raw)?,
+        summary: raw_summary(raw),
         diff: truncate_diff(diff.to_owned(), MAX_DIFF_BYTES),
     })
 }
 
-/// Convert raw diff entries to the name-status lines sent to the model.
-/// One entry looks like ":100644 100644 abc1234 def5678 M\tsrc/main.rs";
-/// the status is the last metadata field and the paths keep their tabs, so
-/// a rename ("R100\told\tnew") carries both of its paths through.
-fn raw_summary(raw: &str) -> anyhow::Result<String> {
+/// The name-status lines for the model, from raw diff entries. One entry
+/// looks like ":100644 100644 abc1234 def5678 M\tsrc/main.rs"; what follows
+/// the fourth space is the status and the path, or both paths of a rename.
+fn raw_summary(raw: &str) -> String {
     raw.lines()
-        .map(|line| {
-            let (metadata, paths) = line
-                .split_once('\t')
-                .context("raw diff entry has no path")?;
-            let status = metadata
-                .split_whitespace()
-                .next_back()
-                .context("raw diff entry has no status")?;
-            Ok(format!("{status}\t{paths}"))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()
-        .map(|lines| lines.join("\n"))
+        .filter_map(|line| line.splitn(5, ' ').nth(4))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Cut at `max`, never mid-codepoint, and say so, so the model knows it is

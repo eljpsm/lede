@@ -1,8 +1,7 @@
 //! The 50/72 rule, enforced on whatever the model returns. The system
 //! prompt asks for a short subject, but asking is not enforcing: `app` runs
-//! the reply through `sanitize`, `parse`, the subject check, and
-//! `wrap_body`, so the printed message obeys the rule even when the model
-//! does not.
+//! the reply through `sanitize`, `parse` and the subject check, so the
+//! printed message obeys the rule even when the model does not.
 
 pub(crate) const SUBJECT_LIMIT: usize = 50;
 pub(crate) const BODY_WIDTH: usize = 72;
@@ -44,24 +43,14 @@ pub(crate) fn sanitize(raw: &str) -> String {
     text.to_owned()
 }
 
-/// First non-empty line becomes the subject (trailing periods stripped);
+/// The first line becomes the subject (trailing periods stripped);
 /// everything after it becomes the body.
-pub(crate) fn parse(raw: &str) -> Formatted {
-    let mut lines = raw.lines();
-    let mut subject = String::new();
-    for line in lines.by_ref() {
-        if !line.trim().is_empty() {
-            subject = line.trim().trim_end_matches('.').trim_end().to_owned();
-            break;
-        }
+pub(crate) fn parse(text: &str) -> Formatted {
+    let (subject, body) = text.split_once('\n').unwrap_or((text, ""));
+    Formatted {
+        subject: subject.trim().trim_end_matches('.').trim_end().to_owned(),
+        body: wrap_body(body),
     }
-    let body = lines
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_matches('\n')
-        .to_owned();
-    Formatted { subject, body }
 }
 
 pub(crate) fn subject_fits(subject: &str) -> bool {
@@ -77,28 +66,16 @@ pub(crate) fn truncate_subject(subject: &str) -> String {
 
 /// Wrap body lines at 72 columns. Lines are never joined, so bullet lists
 /// and intentional short lines survive; runs of blank lines collapse to one.
-pub(crate) fn wrap_body(body: &str) -> String {
+fn wrap_body(body: &str) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut prev_blank = false;
-    for line in body.lines() {
-        if line.trim().is_empty() {
-            if !prev_blank && !out.is_empty() {
-                out.push(String::new());
-                prev_blank = true;
-            }
-            continue;
-        }
-        prev_blank = false;
-        if width(line.trim_end()) <= BODY_WIDTH {
-            out.push(line.trim_end().to_owned());
-        } else {
+    for line in body.lines().map(str::trim_end) {
+        if width(line) > BODY_WIDTH {
             out.extend(wrap_line(line, BODY_WIDTH));
+        } else if !line.is_empty() || out.last().is_some_and(|last| !last.is_empty()) {
+            out.push(line.to_owned());
         }
     }
-    while out.last().is_some_and(String::is_empty) {
-        out.pop();
-    }
-    out.join("\n")
+    out.join("\n").trim_end().to_owned()
 }
 
 /// The final output shape: the subject, then one blank line and the body
@@ -132,26 +109,21 @@ fn wrap_line(line: &str, limit: usize) -> Vec<String> {
     };
 
     let mut lines = Vec::new();
-    let mut current = indent.to_owned();
-    let mut has_word = false;
+    let mut current = String::new();
     for word in content.split_whitespace() {
-        if has_word && width(&current) + 1 + width(word) > limit {
+        // A single word over the limit (a URL, a hash) gets its own line and
+        // stays unbroken; a broken URL is worse than a long line.
+        if current.is_empty() {
+            current = format!("{indent}{word}");
+        } else if width(&current) + 1 + width(word) > limit {
             lines.push(current);
-            current = cont_indent.clone();
-            has_word = false;
-        }
-        if has_word {
+            current = format!("{cont_indent}{word}");
+        } else {
             current.push(' ');
+            current.push_str(word);
         }
-        // A single word over the limit (a URL, a hash) lands here with an
-        // empty line and is emitted unbroken; a broken URL is worse than a
-        // long line.
-        current.push_str(word);
-        has_word = true;
     }
-    if has_word {
-        lines.push(current);
-    }
+    lines.push(current);
     lines
 }
 
@@ -220,13 +192,6 @@ mod tests {
     #[test]
     fn parse_strips_a_trailing_period_from_the_subject() {
         assert_eq!(parse("Add feature.").subject, "Add feature");
-    }
-
-    #[test]
-    fn parse_skips_leading_blank_lines() {
-        let message = parse("\n\nAdd feature\n\nBody.");
-        assert_eq!(message.subject, "Add feature");
-        assert_eq!(message.body, "Body.");
     }
 
     #[test]

@@ -3,9 +3,6 @@
 //! needs one. lede never stores a key: it reads the environment or shells
 //! out to whatever secret manager the user configured, the way `git`
 //! invokes the real git rather than reimplementing it.
-//!
-//! To add a mode, add an `AuthConfig` variant, a matching `Authorization`
-//! carrier, an arm in `resolve`, and the header handling in `api::chat`.
 
 use std::process::{Command, Stdio};
 
@@ -31,23 +28,13 @@ pub(crate) enum AuthConfig {
     },
 }
 
-/// What `api::chat` attaches to the request: nothing, or a resolved token
-/// for an Authorization header. Separate from `AuthConfig` so the rest of
-/// the program never sees where a credential came from.
-pub(crate) enum Authorization {
-    None,
-    Bearer(String),
-}
-
-/// Turn the configured policy into request credentials. The one fallible
-/// case is `Bearer`, which reads the environment here and leaves the rest
-/// to `resolve_bearer`.
-pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
+/// The bearer token to send, or `None` when no authentication is configured.
+pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Option<String>> {
     match config {
-        AuthConfig::None {} => Ok(Authorization::None),
+        AuthConfig::None {} => Ok(None),
         AuthConfig::Bearer { env, command } => {
             let env_value = env.as_ref().and_then(|name| std::env::var(name).ok());
-            resolve_bearer(env.as_deref(), command.as_deref(), env_value).map(Authorization::Bearer)
+            resolve_bearer(env.as_deref(), command.as_deref(), env_value).map(Some)
         }
     }
 }
@@ -105,10 +92,7 @@ mod tests {
 
     #[test]
     fn no_authentication_needs_no_credentials() {
-        assert!(matches!(
-            resolve(&AuthConfig::None {}),
-            Ok(Authorization::None)
-        ));
+        assert_eq!(resolve(&AuthConfig::None {}).unwrap(), None);
     }
 
     #[test]

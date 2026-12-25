@@ -8,8 +8,6 @@ use std::time::Duration;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::Authorization;
-
 /// One message in the conversation. `role` is `&'static str` because lede
 /// only ever sends its own three wire strings: "system", "user", and
 /// "assistant" (the last one when the retry replays the model's reply).
@@ -81,12 +79,12 @@ pub(crate) fn chat(
     agent: &ureq::Agent,
     base_url: &str,
     model: &str,
-    authorization: &Authorization,
+    key: Option<&str>,
     messages: &[ChatMessage],
 ) -> anyhow::Result<String> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let mut request = agent.post(&url);
-    if let Authorization::Bearer(key) = authorization {
+    if let Some(key) = key {
         request = request.header("Authorization", &format!("Bearer {key}"));
     }
     let mut response = request

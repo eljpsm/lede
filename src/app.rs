@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::api::{self, ChatMessage};
-use crate::auth::{self, Authorization};
 use crate::cli::{Cli, Command};
-use crate::{config, format, git};
+use crate::{auth, config, format, git};
 
 /// Dispatch one command. An `Err` reaching here prints once to stderr and
 /// fails. On `generate`, the commit message is the only thing that ever
@@ -41,8 +40,8 @@ fn init() -> anyhow::Result<()> {
     report_file(&loaded, &loaded.config_file);
     report_file(&loaded, &loaded.prompt_file);
     match auth::resolve(&loaded.config.auth) {
-        Ok(Authorization::Bearer(_)) => println!("the api key resolves"),
-        Ok(Authorization::None) => println!("no authentication configured"),
+        Ok(Some(_)) => println!("the api key resolves"),
+        Ok(None) => println!("no authentication configured"),
         Err(err) => println!("warning: {err:#}"),
     }
     Ok(())
@@ -76,7 +75,7 @@ fn generate(
         config.model = model;
     }
 
-    let authorization = auth::resolve(&config.auth)?;
+    let key = auth::resolve(&config.auth)?;
 
     let mut messages = vec![
         ChatMessage {
@@ -90,13 +89,16 @@ fn generate(
     ];
 
     let agent = api::agent();
-    let raw = api::chat(
-        &agent,
-        &config.base_url,
-        &config.model,
-        &authorization,
-        &messages,
-    )?;
+    let ask = |messages: &[ChatMessage]| {
+        api::chat(
+            &agent,
+            &config.base_url,
+            &config.model,
+            key.as_deref(),
+            messages,
+        )
+    };
+    let raw = ask(&messages)?;
     let mut message = format::parse(&format::sanitize(&raw));
     if message.subject.is_empty() {
         anyhow::bail!("API returned an empty message");
@@ -121,13 +123,7 @@ fn generate(
                 format::SUBJECT_LIMIT,
             ),
         });
-        if let Ok(retry) = api::chat(
-            &agent,
-            &config.base_url,
-            &config.model,
-            &authorization,
-            &messages,
-        ) {
+        if let Ok(retry) = ask(&messages) {
             let subject = format::parse(&format::sanitize(&retry)).subject;
             if !subject.is_empty() && format::width(&subject) < format::width(&message.subject) {
                 message.subject = subject;
@@ -139,7 +135,6 @@ fn generate(
         }
     }
 
-    message.body = format::wrap_body(&message.body);
     Ok(format::render(&message))
 }
 
