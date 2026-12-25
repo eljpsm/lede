@@ -455,8 +455,8 @@ fn a_non_repository_fails_before_config_loading() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     // git's own error is passed through, prefixed with the command that
-    // failed; lede adds no repository detection of its own.
-    assert!(stderr_of(&output).contains("git diff --cached"));
+    // failed.
+    assert!(stderr_of(&output).contains("not a git repository"));
     assert!(!tree.config_dir().exists());
 }
 

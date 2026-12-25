@@ -41,6 +41,8 @@ fn run(args: &[&str]) -> anyhow::Result<String> {
 /// The `split_once` leans on git's fixed output shape for this flag pair:
 /// the raw entries, one blank line, then the patch.
 pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
+    // Outside a repository `git diff` prints its usage instead of the reason.
+    run(&["rev-parse"])?;
     let out = run(&[
         "diff",
         "--cached",
