@@ -144,7 +144,8 @@ fn generate(
 }
 
 /// The summary comes before the diff so the model sees the full scope of
-/// the commit even when the diff is truncated.
+/// the commit even when the diff is truncated. The default system prompt names
+/// both sections, so rename them there too.
 fn user_message(summary: &str, diff: &str, hint: Option<&str>) -> String {
     let mut message = format!("Staged files:\n{summary}\n\nStaged diff:\n{diff}");
     if let Some(hint) = hint {
@@ -152,27 +153,4 @@ fn user_message(summary: &str, diff: &str, hint: Option<&str>) -> String {
         message.push_str(hint);
     }
     message
-}
-
-// The exact prompt layout is a contract with the default system prompt,
-// which tells the model it will receive "the list of staged files and the
-// staged diff". Renaming a section here means rewording the prompt too.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_user_message_holds_summary_then_diff() {
-        let message = user_message("M\ta.rs", "+fn a() {}", None);
-        assert_eq!(
-            message,
-            "Staged files:\nM\ta.rs\n\nStaged diff:\n+fn a() {}"
-        );
-    }
-
-    #[test]
-    fn a_hint_lands_at_the_end() {
-        let message = user_message("M\ta.rs", "+x", Some("refactor only"));
-        assert!(message.ends_with("Additional context from the user: refactor only"));
-    }
 }

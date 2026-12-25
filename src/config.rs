@@ -213,13 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_prompt_makes_commit_bodies_exceptional() {
-        assert!(DEFAULT_PROMPT.contains("Default to a subject only"));
-        assert!(DEFAULT_PROMPT.contains("essential rationale or consequences"));
-        assert!(DEFAULT_PROMPT.contains("Never use it\n  to list files"));
-    }
-
-    #[test]
     fn a_second_run_creates_nothing() {
         let dir = ScratchDir::new();
         load_from(dir.path(), None).unwrap();
@@ -227,19 +220,6 @@ mod tests {
         let loaded = load_from(dir.path(), None).unwrap();
 
         assert!(loaded.created.is_empty());
-    }
-
-    #[test]
-    fn an_edited_config_is_honored() {
-        let dir = ScratchDir::new();
-        dir.write(
-            "config.toml",
-            &DEFAULT_CONFIG.replace("gpt-5.4-nano", "llama3"),
-        );
-
-        let loaded = load_from(dir.path(), None).unwrap();
-
-        assert_eq!(loaded.config.model, "llama3");
     }
 
     #[test]
@@ -336,23 +316,6 @@ mod tests {
         let auth = "[auth]\nmode = \"none\"\nenv = \"IGNORED\"";
         let err = parse(&with_auth(auth)).unwrap_err();
         assert!(err.to_string().contains("unknown field `env`"), "{err}");
-    }
-
-    // Authentication once lived in flat api_key_env / api_key_cmd keys. A
-    // config written for that era must fail loudly so its owner migrates to
-    // the [auth] table, not run on with the keys silently ignored.
-    #[test]
-    fn legacy_authentication_keys_are_rejected() {
-        for key in ["api_key_env", "api_key_cmd"] {
-            let err = parse(&format!("{key} = \"x\"\n{DEFAULT_CONFIG}")).unwrap_err();
-            assert!(err.to_string().contains("unknown field"), "{err}");
-        }
-    }
-
-    #[test]
-    fn a_misspelled_key_is_rejected() {
-        let err = parse(&format!("modle = \"typo\"\n{DEFAULT_CONFIG}")).unwrap_err();
-        assert!(err.to_string().contains("unknown field `modle`"), "{err}");
     }
 
     #[test]

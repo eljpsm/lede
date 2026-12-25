@@ -238,6 +238,10 @@ fn a_staged_change_yields_one_formatted_message_on_stdout() {
     assert!(headers.starts_with("post /v1/chat/completions "));
     assert!(headers.contains("authorization: bearer test-key"));
     let request = requests[0].json();
+    // Model and messages only, so any provider accepts it.
+    assert_eq!(request.as_object().unwrap().len(), 2);
+    assert_eq!(request["messages"][0]["role"], "system");
+    assert_eq!(request["messages"][1]["role"], "user");
     let system = request["messages"][0]["content"].as_str().unwrap();
     assert!(system.starts_with("You write git commit messages."));
     let user = request["messages"][1]["content"].as_str().unwrap();
@@ -268,12 +272,9 @@ fn the_hint_reaches_the_model() {
     let output = lede(&tree, port, &["refactor only"]);
 
     assert!(output.status.success());
-    let requests = server.join().unwrap();
-    assert!(
-        requests[0]
-            .body
-            .contains("Additional context from the user: refactor only")
-    );
+    let request = server.join().unwrap()[0].json();
+    let user = request["messages"][1]["content"].as_str().unwrap();
+    assert!(user.ends_with("\n\nAdditional context from the user: refactor only"));
 }
 
 #[test]
@@ -448,17 +449,20 @@ fn an_unreachable_server_reports_the_url_and_the_reason() {
 fn an_empty_reply_is_an_error() {
     let tree = TempTree::new("empty-reply");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    let (port, _server) = mock_server(vec![chat_response("```\n```")]);
+    let null = r#"{"choices": [{"message": {"content": null}}]}"#;
+    for reply in [(200, null.to_owned()), chat_response("```\n```")] {
+        let (port, _server) = mock_server(vec![reply]);
 
-    let output = lede(&tree, port, &[]);
+        let output = lede(&tree, port, &[]);
 
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr_of(&output).contains("API returned an empty message"),
-        "stderr: {}",
-        stderr_of(&output)
-    );
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            stderr_of(&output).contains("API returned an empty message"),
+            "stderr: {}",
+            stderr_of(&output)
+        );
+    }
 }
 
 #[test]
