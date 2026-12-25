@@ -29,11 +29,12 @@ pub(crate) fn sanitize(raw: &str) -> String {
         text = answer;
     }
     text = text.trim();
+    // The closing fence may be missing, or have a remark after it.
     if text.starts_with("```")
-        && let Some(inner) = text.strip_suffix("```")
-        && let Some((_fence_line, rest)) = inner.split_once('\n')
+        && let Some((_fence_line, rest)) = text.split_once('\n')
     {
-        text = rest.trim();
+        text = rest.rsplit_once("```").map_or(rest, |(inner, _)| inner);
+        text = text.trim();
     }
     for quote in ['"', '\''] {
         if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
@@ -167,6 +168,19 @@ mod tests {
     #[test]
     fn sanitize_strips_a_fence_with_a_language_tag() {
         assert_eq!(sanitize("```text\nAdd feature\n```"), "Add feature");
+    }
+
+    #[test]
+    fn sanitize_strips_a_remark_after_the_fence() {
+        assert_eq!(sanitize("```\nAdd feature\n```\nDone."), "Add feature");
+    }
+
+    #[test]
+    fn sanitize_strips_a_fence_that_is_not_closed() {
+        assert_eq!(
+            sanitize("```\nAdd feature\n\nBody."),
+            "Add feature\n\nBody."
+        );
     }
 
     #[test]
