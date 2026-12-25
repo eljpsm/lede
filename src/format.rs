@@ -14,11 +14,20 @@ pub(crate) struct Formatted {
     pub body: String,
 }
 
-/// Strip the wrapping a model tends to add around a commit message: code
-/// fences, a single pair of quotes, and CRLF line endings.
+/// Strip the wrapping a model tends to add around a commit message: its
+/// reasoning, code fences, a single pair of quotes, and CRLF line endings.
 pub(crate) fn sanitize(raw: &str) -> String {
-    let normalized = raw.replace("\r\n", "\n");
-    let mut text = normalized.trim();
+    // The added newlines let a tag on the first or last line match below.
+    let normalized = format!("\n{}\n", raw.replace("\r\n", "\n"));
+    let mut text = normalized.as_str();
+    // Only the closing tag is there when the server's template opens the
+    // block. Then it must have a line to itself: a message may mention it.
+    if let Some((reasoning, answer)) = text.split_once("</think>\n")
+        && (reasoning.ends_with('\n') || reasoning.trim_start().starts_with("<think>"))
+    {
+        text = answer;
+    }
+    text = text.trim();
     if text.starts_with("```")
         && let Some(inner) = text.strip_suffix("```")
         && let Some((_fence_line, rest)) = inner.split_once('\n')
@@ -157,6 +166,17 @@ mod tests {
     #[test]
     fn sanitize_strips_a_fence_with_a_language_tag() {
         assert_eq!(sanitize("```text\nAdd feature\n```"), "Add feature");
+    }
+
+    #[test]
+    fn sanitize_strips_reasoning() {
+        assert_eq!(sanitize("<think>\nHm.\n</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("Hm.\n</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>\nHm.\n</think>\n"), "");
+        assert_eq!(sanitize("</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>Hm.</think>\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>\nHm.\n</think>"), "");
+        assert_eq!(sanitize("Strip </think>\n\nWhy."), "Strip </think>\n\nWhy.");
     }
 
     #[test]
