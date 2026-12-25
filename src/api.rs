@@ -58,12 +58,15 @@ struct ApiErrorBody {
 ///
 /// status-as-error is off because a non-2xx body carries the provider's
 /// own error message, which beats a bare status code on stderr. The
-/// timeout is generous for slow local models but still ends a hung
+/// global timeout is generous for slow local models but still ends a hung
 /// provider; without one, `git commit -m "$(lede generate)"` blocks forever.
+/// The connect timeout is short because ureq tries one address at a time, so
+/// broken IPv6 would hold up every run.
 pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_connect(Some(Duration::from_secs(10)))
         .build()
         .into()
 }
