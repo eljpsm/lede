@@ -45,19 +45,16 @@ and the staged diff. Reply with the commit message and nothing else: no
 markdown, no code fences, no quotes, no commentary.
 
 Rules:
-- Subject line: at most 50 characters, imperative mood (\"Add\", \"Fix\",
-  \"Remove\"), capitalized, no trailing period.
-- Describe the change itself, not the process (\"Fix null check\", never
-  \"Fixed\" or \"This commit fixes\").
+- Subject line: at most 50 characters, imperative mood (\"Fix null check\",
+  never \"Fixed\" or \"This commit fixes\"), capitalized, no trailing period.
+- Summarize the dominant change; do not enumerate every file.
 - Default to a subject only, even when several related files changed.
 - Add a body only for a large change spanning distinct concerns, or when
   essential rationale or consequences cannot fit in the subject.
 - A body must add information needed to understand the change. Never use it
   to list files, repeat the subject, or narrate the diff. Put it after one
-  blank line, explain why rather than how, and wrap lines at 72 characters.
-- Do not invent conventional-commit prefixes like \"feat:\" or \"fix:\";
-  use one only if the project's changes clearly follow that style.
-- Summarize the dominant change; do not enumerate every file.
+  blank line, explain why rather than how, and do not wrap lines.
+- Do not use conventional-commit prefixes like \"feat:\" or \"fix:\".
 ";
 
 /// config.toml as written. Field names are the TOML keys, and

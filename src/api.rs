@@ -124,11 +124,7 @@ pub(crate) fn chat(
     {
         anyhow::bail!("API cut the reply short (finish_reason {reason})");
     }
-    let content = choice.message.content.unwrap_or_default();
-    if content.trim().is_empty() {
-        anyhow::bail!("API returned an empty message");
-    }
-    Ok(content)
+    Ok(choice.message.content.unwrap_or_default())
 }
 
 #[cfg(test)]

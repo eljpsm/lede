@@ -1,7 +1,8 @@
 //! The 50/72 rule, enforced on whatever the model returns. The system
-//! prompt asks for the format, but asking is not enforcing: `app` runs the
-//! reply through `sanitize`, `parse`, the subject check, and `wrap_body`,
-//! so the printed message obeys the rule even when the model does not.
+//! prompt asks for a short subject, but asking is not enforcing: `app` runs
+//! the reply through `sanitize`, `parse`, the subject check, and
+//! `wrap_body`, so the printed message obeys the rule even when the model
+//! does not.
 
 pub(crate) const SUBJECT_LIMIT: usize = 50;
 pub(crate) const BODY_WIDTH: usize = 72;
@@ -14,16 +15,26 @@ pub(crate) struct Formatted {
     pub body: String,
 }
 
-/// Strip the wrapping a model tends to add around a commit message: code
-/// fences, a single pair of quotes, and CRLF line endings.
+/// Strip the wrapping a model tends to add around a commit message: its
+/// reasoning, code fences, a single pair of quotes, and CRLF line endings.
 pub(crate) fn sanitize(raw: &str) -> String {
-    let normalized = raw.replace("\r\n", "\n");
-    let mut text = normalized.trim();
-    if text.starts_with("```")
-        && let Some(inner) = text.strip_suffix("```")
-        && let Some((_fence_line, rest)) = inner.split_once('\n')
+    // The added newlines let a tag on the first or last line match below.
+    let normalized = format!("\n{}\n", raw.replace("\r\n", "\n"));
+    let mut text = normalized.as_str();
+    // Only the closing tag is there when the server's template opens the
+    // block. Then it must have a line to itself: a message may mention it.
+    if let Some((reasoning, answer)) = text.split_once("</think>\n")
+        && (reasoning.ends_with('\n') || reasoning.trim_start().starts_with("<think>"))
     {
-        text = rest.trim();
+        text = answer;
+    }
+    text = text.trim();
+    // The closing fence may be missing, or have a remark after it.
+    if text.starts_with("```")
+        && let Some((_fence_line, rest)) = text.split_once('\n')
+    {
+        text = rest.rsplit_once("```").map_or(rest, |(inner, _)| inner);
+        text = text.trim();
     }
     for quote in ['"', '\''] {
         if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
@@ -57,17 +68,11 @@ pub(crate) fn subject_fits(subject: &str) -> bool {
     width(subject) <= SUBJECT_LIMIT
 }
 
-/// Cut at the last word boundary within the limit; hard cut if the subject
-/// is a single long word. No ellipsis: git subjects conventionally just end.
+/// Keep the words that fit; hard cut if the first is longer than the limit.
+/// No ellipsis: git subjects conventionally just end.
 pub(crate) fn truncate_subject(subject: &str) -> String {
-    if subject_fits(subject) {
-        return subject.to_owned();
-    }
-    let cut: String = subject.chars().take(SUBJECT_LIMIT).collect();
-    match cut.rfind(' ') {
-        Some(i) if i > 0 => cut[..i].trim_end().to_owned(),
-        _ => cut,
-    }
+    let lines = wrap_line(subject, SUBJECT_LIMIT);
+    lines[0].chars().take(SUBJECT_LIMIT).collect()
 }
 
 /// Wrap body lines at 72 columns. Lines are never joined, so bullet lists
@@ -109,7 +114,7 @@ pub(crate) fn render(message: &Formatted) -> String {
 
 /// Columns as chars. Wide glyphs count as one; unicode-width is not worth a
 /// dependency for commit messages.
-fn width(s: &str) -> usize {
+pub(crate) fn width(s: &str) -> usize {
     s.chars().count()
 }
 
@@ -166,6 +171,30 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_strips_a_remark_after_the_fence() {
+        assert_eq!(sanitize("```\nAdd feature\n```\nDone."), "Add feature");
+    }
+
+    #[test]
+    fn sanitize_strips_a_fence_that_is_not_closed() {
+        assert_eq!(
+            sanitize("```\nAdd feature\n\nBody."),
+            "Add feature\n\nBody."
+        );
+    }
+
+    #[test]
+    fn sanitize_strips_reasoning() {
+        assert_eq!(sanitize("<think>\nHm.\n</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("Hm.\n</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>\nHm.\n</think>\n"), "");
+        assert_eq!(sanitize("</think>\n\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>Hm.</think>\nAdd it"), "Add it");
+        assert_eq!(sanitize("<think>\nHm.\n</think>"), "");
+        assert_eq!(sanitize("Strip </think>\n\nWhy."), "Strip </think>\n\nWhy.");
+    }
+
+    #[test]
     fn sanitize_strips_wrapping_quotes() {
         assert_eq!(sanitize("\"Add feature\""), "Add feature");
         assert_eq!(sanitize("'Add feature'"), "Add feature");
@@ -214,7 +243,8 @@ mod tests {
         assert!(subject_fits(&cut));
         assert!(!cut.ends_with(' '));
         assert!(long.starts_with(&cut));
-        assert_eq!(cut, "Add a very long subject line that keeps going");
+        // Exactly 50 characters.
+        assert_eq!(cut, "Add a very long subject line that keeps going well");
     }
 
     #[test]
