@@ -262,14 +262,19 @@ fn an_overlong_subject_gets_one_retry() {
     let tree = TempTree::new("retry");
     tree.stage_file("lib.rs", "fn main() {}\n");
     let long = "Add a subject line that is way too long to pass the fifty character check";
-    let (port, server) = mock_server(vec![chat_response(long), chat_response("Add lib module")]);
+    let (port, server) = mock_server(vec![
+        chat_response(&format!("{long}\n\nWhy.")),
+        chat_response("Add lib module"),
+    ]);
 
     let output = lede(&tree, port, &[]);
 
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
-    assert_eq!(stdout_of(&output), "Add lib module\n");
+    assert_eq!(stdout_of(&output), "Add lib module\n\nWhy.\n");
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);
+    let retry: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(retry["messages"][2]["content"], format!("{long}\n\nWhy."));
     assert!(requests[1].body.contains("limit is 50"));
 }
 
@@ -278,7 +283,8 @@ fn a_retry_that_stays_long_falls_back_to_truncation() {
     let tree = TempTree::new("truncate");
     tree.stage_file("lib.rs", "fn main() {}\n");
     let long = "Add a subject line that is way too long to pass the fifty character check";
-    let (port, _server) = mock_server(vec![chat_response(long), chat_response(long)]);
+    let longer = format!("Sorry, here it is: {long}");
+    let (port, _server) = mock_server(vec![chat_response(long), chat_response(&longer)]);
 
     let output = lede(&tree, port, &[]);
 
@@ -312,16 +318,18 @@ fn a_failed_retry_still_truncates() {
     let tree = TempTree::new("failed-retry");
     tree.stage_file("lib.rs", "fn main() {}\n");
     let long = "Add a subject line that is way too long to pass the fifty character check";
-    // One response only: the server is gone by the time the retry connects.
-    let (port, _server) = mock_server(vec![chat_response(long)]);
+    // After one response the server is gone by the time the retry connects.
+    for retry in [vec![], vec![chat_response("")]] {
+        let (port, _server) = mock_server([vec![chat_response(long)], retry].concat());
 
-    let output = lede(&tree, port, &[]);
+        let output = lede(&tree, port, &[]);
 
-    assert!(output.status.success(), "stderr: {}", stderr_of(&output));
-    let stdout = stdout_of(&output);
-    let subject = stdout.lines().next().unwrap();
-    assert!(subject.chars().count() <= 50, "subject too long: {subject}");
-    assert!(long.starts_with(subject));
+        assert!(output.status.success(), "stderr: {}", stderr_of(&output));
+        assert_eq!(
+            stdout_of(&output),
+            "Add a subject line that is way too long to pass\n"
+        );
+    }
 }
 
 // Without its SOCKS feature ureq ignores the variable and connects directly.

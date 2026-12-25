@@ -120,9 +120,9 @@ fn generate(
         messages.push(ChatMessage {
             role: "user",
             content: format!(
-                "The subject line is {} characters; the limit is {}. Rewrite the \
-                 commit message with a shorter subject. Reply with only the commit message.",
-                message.subject.chars().count(),
+                "The subject line is {} characters; the limit is {}. \
+                 Reply with only a shorter subject line.",
+                format::width(&message.subject),
                 format::SUBJECT_LIMIT,
             ),
         });
@@ -133,9 +133,9 @@ fn generate(
             &authorization,
             &messages,
         ) {
-            let retry = format::parse(&format::sanitize(&retry));
-            if format::subject_fits(&retry.subject) {
-                message = retry;
+            let subject = format::parse(&format::sanitize(&retry)).subject;
+            if !subject.is_empty() && format::width(&subject) < format::width(&message.subject) {
+                message.subject = subject;
             }
         }
         if !format::subject_fits(&message.subject) {

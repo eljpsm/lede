@@ -109,7 +109,7 @@ pub(crate) fn render(message: &Formatted) -> String {
 
 /// Columns as chars. Wide glyphs count as one; unicode-width is not worth a
 /// dependency for commit messages.
-fn width(s: &str) -> usize {
+pub(crate) fn width(s: &str) -> usize {
     s.chars().count()
 }
 
