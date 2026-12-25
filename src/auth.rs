@@ -21,11 +21,10 @@ pub(crate) enum AuthConfig {
     /// No credentials at all, for local endpoints like Ollama.
     None {},
     /// A bearer token: read from the named environment variable, or from
-    /// the command's stdout when the variable is not set.
+    /// the command's stdout when the variable is not set or not named. No
+    /// name is assumed, or one provider's key could go to another.
     Bearer {
-        #[serde(default = "default_env")]
-        env: String,
-        #[serde(default)]
+        env: Option<String>,
         command: Option<String>,
     },
 }
@@ -33,7 +32,7 @@ pub(crate) enum AuthConfig {
 impl Default for AuthConfig {
     fn default() -> Self {
         AuthConfig::Bearer {
-            env: default_env(),
+            env: Some("OPENAI_API_KEY".to_owned()),
             command: None,
         }
     }
@@ -54,8 +53,8 @@ pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
     match config {
         AuthConfig::None {} => Ok(Authorization::None),
         AuthConfig::Bearer { env, command } => {
-            resolve_bearer(env, command.as_deref(), std::env::var(env).ok())
-                .map(Authorization::Bearer)
+            let env_value = env.as_ref().and_then(|name| std::env::var(name).ok());
+            resolve_bearer(env.as_deref(), command.as_deref(), env_value).map(Authorization::Bearer)
         }
     }
 }
@@ -69,7 +68,7 @@ pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
 /// tool that prompts on the controlling terminal (a pinentry, a keyring
 /// unlock) still can; lede waits for it, so that is not a hang.
 fn resolve_bearer(
-    env: &str,
+    env: Option<&str>,
     command: Option<&str>,
     env_value: Option<String>,
 ) -> anyhow::Result<String> {
@@ -77,7 +76,12 @@ fn resolve_bearer(
         return Ok(key);
     }
     let Some(command) = command.filter(|command| !command.trim().is_empty()) else {
-        anyhow::bail!("environment variable {env} is not set (set it, or configure auth.command)");
+        match env {
+            Some(env) => anyhow::bail!(
+                "environment variable {env} is not set (set it, or configure auth.command)"
+            ),
+            None => anyhow::bail!("no API key configured (set auth.env or auth.command)"),
+        }
     };
     let output = std::process::Command::new("sh")
         .arg("-c")
@@ -95,10 +99,6 @@ fn resolve_bearer(
         anyhow::bail!("auth command {command:?} printed nothing");
     }
     Ok(key)
-}
-
-fn default_env() -> String {
-    "OPENAI_API_KEY".to_owned()
 }
 
 // Shell one-liners (`echo`, `printf`, `true`) stand in for the user's real
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn the_environment_wins_over_the_command() {
         let key = resolve_bearer(
-            "OPENAI_API_KEY",
+            Some("OPENAI_API_KEY"),
             Some("echo from-command"),
             Some("from-env".to_owned()),
         );
@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_blank_environment_falls_through_to_the_command() {
         let key = resolve_bearer(
-            "OPENAI_API_KEY",
+            Some("OPENAI_API_KEY"),
             Some("echo from-command"),
             Some("  ".to_owned()),
         );
@@ -138,14 +138,14 @@ mod tests {
 
     #[test]
     fn the_command_key_is_trimmed() {
-        let key = resolve_bearer("OPENAI_API_KEY", Some("printf ' key \\n'"), None);
+        let key = resolve_bearer(Some("OPENAI_API_KEY"), Some("printf ' key \\n'"), None);
         assert_eq!(key.unwrap(), "key");
     }
 
     #[test]
     fn a_failing_command_reports_its_stderr() {
         let err = resolve_bearer(
-            "OPENAI_API_KEY",
+            Some("OPENAI_API_KEY"),
             Some("echo broken vault >&2; exit 1"),
             None,
         )
@@ -157,21 +157,28 @@ mod tests {
 
     #[test]
     fn a_silent_command_is_an_error() {
-        let err = resolve_bearer("OPENAI_API_KEY", Some("true"), None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), Some("true"), None).unwrap_err();
         assert!(format!("{err:#}").contains("printed nothing"), "{err:#}");
     }
 
     #[test]
     fn neither_source_names_the_variable() {
-        let err = resolve_bearer("OPENAI_API_KEY", None, None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), None, None).unwrap_err();
         let rendered = format!("{err:#}");
         assert!(rendered.contains("OPENAI_API_KEY is not set"), "{rendered}");
         assert!(rendered.contains("auth.command"), "{rendered}");
     }
 
     #[test]
+    fn no_source_at_all_names_both_settings() {
+        let err = resolve_bearer(None, None, None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("auth.env or auth.command"), "{rendered}");
+    }
+
+    #[test]
     fn a_blank_command_counts_as_no_command() {
-        let err = resolve_bearer("OPENAI_API_KEY", Some("  "), None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), Some("  "), None).unwrap_err();
         assert!(
             format!("{err:#}").contains("OPENAI_API_KEY is not set"),
             "{err:#}"

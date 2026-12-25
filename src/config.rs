@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(
             config.auth,
             AuthConfig::Bearer {
-                env: "OLLAMA_KEY".to_owned(),
+                env: Some("OLLAMA_KEY".to_owned()),
                 command: Some("pass show ollama".to_owned()),
             }
         );
@@ -393,12 +393,6 @@ mod tests {
     #[test]
     fn no_authentication_rejects_bearer_fields() {
         assert!(parse("[auth]\nmode = \"none\"\nenv = \"IGNORED\"").is_err());
-    }
-
-    #[test]
-    fn bearer_authentication_defaults_its_environment() {
-        let config = parse("[auth]\nmode = \"bearer\"").unwrap();
-        assert_eq!(config.auth, AuthConfig::default());
     }
 
     // Authentication once lived in flat api_key_env / api_key_cmd keys. A

@@ -503,8 +503,8 @@ fn a_non_repository_fails_before_config_loading() {
     assert!(!tree.config_dir().exists());
 }
 
-// The whole point of auth.command: no key anywhere in the environment, yet
-// the request goes out authorized with what the command printed.
+// OPENAI_API_KEY is set for other tools here. An [auth] table that does not
+// name it must not send it.
 #[test]
 fn the_key_command_supplies_the_key() {
     let tree = TempTree::new("key-cmd");
@@ -517,10 +517,7 @@ fn the_key_command_supplies_the_key() {
     .unwrap();
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
 
-    let output = generate(&tree, port)
-        .env_remove("OPENAI_API_KEY")
-        .output()
-        .unwrap();
+    let output = lede(&tree, port, &[]);
 
     assert!(output.status.success(), "stderr: {}", stderr_of(&output));
     assert_eq!(stdout_of(&output), "Add lib module\n");
