@@ -7,8 +7,8 @@
 //! `format` holds the reply to the 50/72 rule.
 //!
 //! The finished message is the only thing on stdout. Diagnostics go to
-//! stderr and failures exit nonzero, so `git commit -m "$(lede generate)"` composes
-//! safely: a failed run aborts the commit instead of committing noise.
+//! stderr. When a run fails, `git commit -m "$(lede generate)"` gets an empty
+//! message, which git refuses.
 
 mod api;
 mod app;
