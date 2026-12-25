@@ -1,4 +1,4 @@
-//! Configuration: a TOML file and a system prompt file, both in
+//! Configuration: config.toml and the system prompt in prompt.txt, both in
 //! the config directory. First run writes both with defaults, so `lede` in
 //! a fresh environment works as soon as the API key is set, and the system
 //! prompt is always a file the user can open and edit rather than a string
@@ -23,9 +23,6 @@ base_url = "https://api.openai.com/v1"
 
 # Model to request.
 model = "gpt-5.4-nano"
-
-# System prompt file, relative to this directory (absolute paths also work).
-system_prompt_file = "prompt.txt"
 
 [auth]
 mode = "bearer"
@@ -65,7 +62,6 @@ Rules:
 pub(crate) struct Config {
     pub base_url: String,
     pub model: String,
-    pub system_prompt_file: String,
     pub auth: AuthConfig,
 }
 
@@ -79,7 +75,7 @@ pub(crate) struct Loaded {
     /// The config.toml actually read.
     pub config_file: PathBuf,
     /// The system prompt file actually read: the --system-prompt override,
-    /// or the configured file resolved against the config dir.
+    /// or prompt.txt in the config dir.
     pub prompt_file: PathBuf,
     pub created: Vec<PathBuf>,
 }
@@ -109,20 +105,14 @@ fn load_from(dir: &Path, prompt_override: Option<&Path>) -> anyhow::Result<Loade
     let prompt_file = match prompt_override {
         Some(path) => path.to_path_buf(),
         None => {
-            let path = Path::new(&config.system_prompt_file);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                dir.join(path)
+            let path = dir.join("prompt.txt");
+            if !path.is_file() {
+                write_default(dir, &path, DEFAULT_PROMPT)?;
+                created.push(path.clone());
             }
+            path
         }
     };
-    // The default prompt is recreated if deleted, but only inside the config
-    // dir; a configured absolute path that is missing surfaces as an error.
-    if prompt_override.is_none() && !prompt_file.is_file() && prompt_file.starts_with(dir) {
-        write_default(dir, &prompt_file, DEFAULT_PROMPT)?;
-        created.push(prompt_file.clone());
-    }
     let system_prompt = std::fs::read_to_string(&prompt_file)
         .with_context(|| format!("failed to read system prompt {}", prompt_file.display()))?;
 
@@ -278,46 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn an_absolute_prompt_path_is_read_as_given() {
-        let dir = ScratchDir::new();
-        dir.write("custom.txt", "custom prompt\n");
-        let custom = dir.path().join("custom.txt");
-        dir.write(
-            "config.toml",
-            &DEFAULT_CONFIG.replace("prompt.txt", custom.to_str().unwrap()),
-        );
-
-        let loaded = load_from(dir.path(), None).unwrap();
-
-        assert_eq!(loaded.system_prompt, "custom prompt\n");
-    }
-
-    #[test]
-    fn a_missing_absolute_prompt_path_is_not_created() {
-        let dir = ScratchDir::new();
-        dir.write(
-            "config.toml",
-            &DEFAULT_CONFIG.replace("prompt.txt", "/nonexistent/prompt.txt"),
-        );
-
-        let err = load_from(dir.path(), None).unwrap_err();
-
-        assert!(
-            format!("{err:#}").contains("failed to read system prompt"),
-            "{err:#}"
-        );
-        assert!(!Path::new("/nonexistent/prompt.txt").exists());
-    }
-
-    #[test]
-    fn the_override_wins_over_the_configured_prompt() {
+    fn the_override_wins_over_the_prompt_file() {
         let dir = ScratchDir::new();
         dir.write("override.txt", "override prompt\n");
 
         let loaded = load_from(dir.path(), Some(&dir.path().join("override.txt"))).unwrap();
 
         assert_eq!(loaded.system_prompt, "override prompt\n");
-        // The configured prompt file is not bootstrapped when unused.
+        // prompt.txt is not written when unused.
         assert_eq!(loaded.created, vec![dir.path().join("config.toml")]);
     }
 
@@ -348,7 +306,6 @@ mod tests {
             r#"
             base_url = "http://localhost:11434/v1"
             model = "qwen2.5-coder"
-            system_prompt_file = "/etc/lede/prompt.txt"
 
             [auth]
             mode = "bearer"
@@ -359,7 +316,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.base_url, "http://localhost:11434/v1");
         assert_eq!(config.model, "qwen2.5-coder");
-        assert_eq!(config.system_prompt_file, "/etc/lede/prompt.txt");
         assert_eq!(
             config.auth,
             AuthConfig::Bearer {

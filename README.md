@@ -67,9 +67,6 @@ base_url = "https://api.openai.com/v1"
 # Model to request.
 model = "gpt-5.4-nano"
 
-# System prompt file, relative to this directory.
-system_prompt_file = "prompt.txt"
-
 [auth]
 mode = "bearer"
 # Name of the environment variable that holds the API key.

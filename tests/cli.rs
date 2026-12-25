@@ -176,10 +176,7 @@ fn generate_with_auth(tree: &TempTree, port: u16, auth: &str) -> Command {
     std::fs::create_dir_all(tree.config_dir()).unwrap();
     std::fs::write(
         tree.config_dir().join("config.toml"),
-        format!(
-            "base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"llama3\"\n\
-             system_prompt_file = \"prompt.txt\"\n{auth}"
-        ),
+        format!("base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"llama3\"\n{auth}"),
     )
     .unwrap();
     let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));

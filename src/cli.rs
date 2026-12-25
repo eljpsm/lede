@@ -28,7 +28,7 @@ pub enum Command {
         #[arg(short, long)]
         model: Option<String>,
 
-        /// Read the system prompt from this file instead of the configured one.
+        /// Read the system prompt from this file instead of prompt.txt.
         #[arg(long, value_name = "FILE")]
         system_prompt: Option<PathBuf>,
     },
