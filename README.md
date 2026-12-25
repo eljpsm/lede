@@ -13,7 +13,7 @@ message to stdout.
 cargo install --locked --git https://github.com/eljpsm/lede
 
 # With Nix:
-nix run github:eljpsm/lede
+nix profile add github:eljpsm/lede
 
 # From a clone (installs to ~/.cargo/bin):
 make install
