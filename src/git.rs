@@ -2,7 +2,6 @@
 //! nothing else: what the user staged is the contract for what the message
 //! describes, so an unstaged or untracked change never reaches the model.
 
-use std::path::Path;
 use std::process::Command;
 
 use anyhow::Context;
@@ -21,9 +20,8 @@ pub(crate) struct StagedChange {
     pub diff: String,
 }
 
-fn run(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+fn run(args: &[&str]) -> anyhow::Result<String> {
     let output = Command::new("git")
-        .current_dir(dir)
         .args(args)
         .output()
         .context("failed to run git; is it installed?")?;
@@ -42,19 +40,16 @@ fn run(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 ///
 /// The `split_once` leans on git's fixed output shape for this flag pair:
 /// the raw entries, one blank line, then the patch.
-pub(crate) fn staged_change(dir: &Path) -> anyhow::Result<StagedChange> {
-    let out = run(
-        dir,
-        &[
-            "diff",
-            "--cached",
-            "--raw",
-            "--patch",
-            "--no-color",
-            "--no-ext-diff",
-            "-M",
-        ],
-    )?;
+pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
+    let out = run(&[
+        "diff",
+        "--cached",
+        "--raw",
+        "--patch",
+        "--no-color",
+        "--no-ext-diff",
+        "-M",
+    ])?;
     if out.is_empty() {
         anyhow::bail!("nothing staged (use git add)");
     }
@@ -109,60 +104,6 @@ fn truncate_diff(diff: String, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// A scratch repository, removed on drop.
-    struct ScratchRepo(PathBuf);
-
-    impl ScratchRepo {
-        fn new() -> Self {
-            // Tests run in parallel in one process, so the pid alone would
-            // not keep two repos apart.
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "lede-git-test-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed),
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            run(&dir, &["init", "-q"]).unwrap();
-            ScratchRepo(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn stage_file(&self, name: &str, contents: &str) {
-            fs::write(self.0.join(name), contents).unwrap();
-            run(&self.0, &["add", name]).unwrap();
-        }
-
-        fn commit(&self) {
-            run(
-                &self.0,
-                &[
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@example.com",
-                    "commit",
-                    "-q",
-                    "-m",
-                    "init",
-                ],
-            )
-            .unwrap();
-        }
-    }
-
-    impl Drop for ScratchRepo {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn a_small_diff_is_left_alone() {
@@ -186,75 +127,5 @@ mod tests {
         let out = truncate_diff(diff, 99);
         assert!(out.contains("[diff truncated"));
         assert!(out.starts_with(&"é".repeat(49)));
-    }
-
-    #[test]
-    fn a_staged_change_yields_its_summary_and_diff() {
-        let repo = ScratchRepo::new();
-        repo.stage_file("hello.txt", "hello\n");
-        repo.commit();
-        repo.stage_file("hello.txt", "hello world\n");
-
-        let change = staged_change(repo.path()).unwrap();
-        assert_eq!(change.summary, "M\thello.txt");
-        assert!(change.diff.contains("+hello world"));
-        assert!(change.diff.contains("-hello"));
-    }
-
-    #[test]
-    fn staged_files_before_the_first_commit_still_diff() {
-        let repo = ScratchRepo::new();
-        repo.stage_file("new.txt", "brand new\n");
-
-        let change = staged_change(repo.path()).unwrap();
-        assert_eq!(change.summary, "A\tnew.txt");
-        assert!(change.diff.contains("+brand new"));
-    }
-
-    #[test]
-    fn unstaged_changes_alone_are_nothing_staged() {
-        let repo = ScratchRepo::new();
-        repo.stage_file("a.txt", "a\n");
-        repo.commit();
-        fs::write(repo.path().join("a.txt"), "unstaged change\n").unwrap();
-
-        let err = staged_change(repo.path()).unwrap_err();
-        assert!(err.to_string().contains("nothing staged"));
-    }
-
-    #[test]
-    fn a_rename_has_both_paths_in_its_summary() {
-        let repo = ScratchRepo::new();
-        repo.stage_file("old.txt", "same\n");
-        repo.commit();
-        fs::rename(repo.path().join("old.txt"), repo.path().join("new.txt")).unwrap();
-        run(repo.path(), &["add", "-A"]).unwrap();
-
-        let change = staged_change(repo.path()).unwrap();
-        assert_eq!(change.summary, "R100\told.txt\tnew.txt");
-    }
-
-    #[test]
-    fn a_unicode_path_is_kept_in_the_summary() {
-        let repo = ScratchRepo::new();
-        repo.stage_file("caf\u{e9}.txt", "coffee\n");
-
-        let change = staged_change(repo.path()).unwrap();
-        assert!(change.summary.starts_with("A\t"));
-        assert!(change.summary.contains("caf"));
-        assert!(change.diff.contains("+coffee"));
-    }
-
-    #[test]
-    fn a_large_staged_patch_is_truncated() {
-        let repo = ScratchRepo::new();
-        repo.stage_file(
-            "large.txt",
-            &format!("{}\n", "x".repeat(MAX_DIFF_BYTES + 1024)),
-        );
-
-        let change = staged_change(repo.path()).unwrap();
-        assert_eq!(change.summary, "A\tlarge.txt");
-        assert!(change.diff.contains("[diff truncated"));
     }
 }

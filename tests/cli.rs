@@ -1,8 +1,8 @@
 //! End-to-end tests of the binary: exit codes, stdout bytes, and the
-//! requests that actually leave for the API. Every run gets a scratch HOME,
-//! so the developer's real config is never read and first-run bootstrap is
-//! exercised every time, and a mock chat-completions server, so no test
-//! needs a network or a key.
+//! requests that actually leave for the API. Every run gets a scratch HOME
+//! and an empty environment, so the developer's real config is never read and
+//! first-run bootstrap is exercised every time, and a mock chat-completions
+//! server, so no test needs a network or a key.
 //!
 //! The unit tests cover the pieces. These cover the claim the pieces exist
 //! to make: that inside `git commit -m "$(lede generate)"`, stdout is exactly one
@@ -35,6 +35,8 @@ impl TempTree {
         std::fs::create_dir_all(root.path().join("repo")).unwrap();
         let tree = TempTree { root };
         git(&tree, &["init", "-q"]);
+        git(&tree, &["config", "user.name", "test"]);
+        git(&tree, &["config", "user.email", "test@example.com"]);
         tree
     }
 
@@ -56,12 +58,21 @@ impl TempTree {
     }
 }
 
-fn git(tree: &TempTree, args: &[&str]) {
-    let status = Command::new("git")
+/// A command in the tree's repo with an empty environment, except for PATH
+/// and what `make coverage` needs. Git hooks set GIT_DIR, and a test that
+/// inherits it writes into the real repository.
+fn command(tree: &TempTree, program: &str) -> Command {
+    let mut command = Command::new(program);
+    command
         .current_dir(tree.repo())
-        .args(args)
-        .status()
-        .unwrap();
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| name == "PATH" || name == "LLVM_PROFILE_FILE"))
+        .env("HOME", tree.home());
+    command
+}
+
+fn git(tree: &TempTree, args: &[&str]) {
+    let status = command(tree, "git").args(args).status().unwrap();
     assert!(status.success(), "git {args:?} failed");
 }
 
@@ -152,20 +163,29 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// Run the binary under test from the tree's repo, sandboxed to its home,
-/// pointed at the mock server, with a fake key in the environment.
-fn lede(tree: &TempTree, port: u16, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
+/// `lede generate` pointed at the mock server, with a fake key in the
+/// environment.
+fn generate(tree: &TempTree, port: u16) -> Command {
+    let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));
+    command
         .env("OPENAI_API_KEY", "test-key")
-        .arg("generate")
-        .arg("--base-url")
-        .arg(format!("http://127.0.0.1:{port}/v1"))
-        .args(args)
-        .output()
-        .unwrap()
+        .args(["generate", "--base-url"])
+        .arg(format!("http://127.0.0.1:{port}/v1"));
+    command
+}
+
+fn lede(tree: &TempTree, port: u16, args: &[&str]) -> Output {
+    generate(tree, port).args(args).output().unwrap()
+}
+
+/// The user message of the only request a run makes.
+fn described(tree: &TempTree) -> String {
+    let (port, server) = mock_server(vec![chat_response("Add lib module")]);
+    let output = lede(tree, port, &[]);
+    assert!(output.status.success(), "stderr: {}", stderr_of(&output));
+    let body = &server.join().unwrap()[0].body;
+    let request: serde_json::Value = serde_json::from_str(body).unwrap();
+    request["messages"][1]["content"].as_str().unwrap().into()
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -363,6 +383,7 @@ fn a_reply_with_no_choices_is_an_error() {
 #[test]
 fn nothing_staged_fails_before_any_request() {
     let tree = TempTree::new("nothing-staged");
+    std::fs::write(tree.repo().join("untracked.txt"), "untracked\n").unwrap();
 
     // Port 1 refuses connections, so reaching the API at all would surface
     // as a connection error instead of the message asserted below.
@@ -381,19 +402,55 @@ fn nothing_staged_fails_before_any_request() {
 }
 
 #[test]
+fn only_the_staged_edit_is_described() {
+    let tree = TempTree::new("staged-edit");
+    tree.stage_file("hello.txt", "hello\n");
+    git(&tree, &["commit", "-qm", "init"]);
+    tree.stage_file("hello.txt", "hello world\n");
+    std::fs::write(tree.repo().join("hello.txt"), "unstaged\n").unwrap();
+
+    let message = described(&tree);
+
+    assert!(message.starts_with("Staged files:\nM\thello.txt\n\nStaged diff:\ndiff --git"));
+    assert!(message.ends_with("-hello\n+hello world\n"));
+}
+
+#[test]
+fn a_rename_has_both_paths_in_its_summary() {
+    let tree = TempTree::new("rename");
+    tree.stage_file("old.txt", "same\n");
+    git(&tree, &["commit", "-qm", "init"]);
+    git(&tree, &["mv", "old.txt", "new.txt"]);
+
+    assert!(described(&tree).starts_with("Staged files:\nR100\told.txt\tnew.txt\n"));
+}
+
+#[test]
+fn a_large_staged_patch_is_truncated() {
+    let tree = TempTree::new("large");
+    tree.stage_file("large.txt", &"line\n".repeat(20_000));
+
+    assert!(described(&tree).ends_with("[diff truncated: showing first 64 KiB of 118 KiB]"));
+}
+
+// Colors and diff tools from the user's git config would garble the diff.
+#[test]
+fn user_diff_settings_do_not_reach_the_model() {
+    let tree = TempTree::new("diff-config");
+    git(&tree, &["config", "color.diff", "always"]);
+    git(&tree, &["config", "diff.external", "false"]);
+    tree.stage_file("lib.rs", "fn main() {}\n");
+
+    assert!(described(&tree).ends_with("\n+fn main() {}\n"));
+}
+
+#[test]
 fn a_non_repository_fails_before_config_loading() {
     let tree = TempTree::new("not-repo");
     let dir = tree.root.path().join("not-repo");
     std::fs::create_dir_all(&dir).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(dir)
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
-        .env_remove("OPENAI_API_KEY")
-        .arg("generate")
-        .output()
-        .unwrap();
+    let output = generate(&tree, 1).current_dir(dir).output().unwrap();
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -417,14 +474,8 @@ fn the_key_command_supplies_the_key() {
     .unwrap();
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
+    let output = generate(&tree, port)
         .env_remove("OPENAI_API_KEY")
-        .arg("generate")
-        .arg("--base-url")
-        .arg(format!("http://127.0.0.1:{port}/v1"))
         .output()
         .unwrap();
 
@@ -452,14 +503,8 @@ fn no_authentication_omits_the_authorization_header() {
     .unwrap();
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
+    let output = generate(&tree, port)
         .env_remove("OPENAI_API_KEY")
-        .arg("generate")
-        .arg("--base-url")
-        .arg(format!("http://127.0.0.1:{port}/v1"))
         .output()
         .unwrap();
 
@@ -473,12 +518,8 @@ fn a_missing_api_key_names_the_variable() {
     let tree = TempTree::new("no-key");
     tree.stage_file("lib.rs", "fn main() {}\n");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
+    let output = generate(&tree, 1)
         .env_remove("OPENAI_API_KEY")
-        .arg("generate")
         .output()
         .unwrap();
 
@@ -494,13 +535,8 @@ fn a_missing_api_key_names_the_variable() {
 /// Run `lede init` sandboxed to the tree's home. `key` controls whether
 /// OPENAI_API_KEY is present, which init's advisory check reports on.
 fn lede_init(tree: &TempTree, key: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_lede"));
-    command
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
-        .env_remove("OPENAI_API_KEY")
-        .arg("init");
+    let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));
+    command.arg("init");
     if let Some(key) = key {
         command.env("OPENAI_API_KEY", key);
     }
@@ -569,12 +605,7 @@ fn init_without_a_key_warns_but_succeeds() {
 fn a_bare_invocation_fails_with_usage() {
     let tree = TempTree::new("bare");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_lede"))
-        .current_dir(tree.repo())
-        .env("HOME", tree.home())
-        .env("XDG_CONFIG_HOME", tree.home().join(".config"))
-        .output()
-        .unwrap();
+    let output = command(&tree, env!("CARGO_BIN_EXE_lede")).output().unwrap();
 
     assert!(!output.status.success());
     assert!(
