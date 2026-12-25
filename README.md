@@ -10,7 +10,7 @@ message to stdout.
 
 ```bash
 # Straight from GitHub:
-cargo install --git https://github.com/eljpsm/lede
+cargo install --locked --git https://github.com/eljpsm/lede
 
 # With Nix:
 nix run github:eljpsm/lede
