@@ -426,6 +426,34 @@ fn a_rename_has_both_paths_in_its_summary() {
 }
 
 #[test]
+fn a_unicode_path_is_kept() {
+    let tree = TempTree::new("unicode");
+    tree.stage_file("caf\u{e9}.txt", "coffee\n");
+
+    let message = described(&tree);
+
+    assert!(message.starts_with("Staged files:\nA\tcaf\u{e9}.txt\n"));
+    assert!(message.contains("+++ b/caf\u{e9}.txt\n"));
+}
+
+#[test]
+fn a_subdirectory_still_sees_every_staged_file() {
+    let tree = TempTree::new("subdirectory");
+    git(&tree, &["config", "diff.relative", "true"]);
+    std::fs::create_dir(tree.repo().join("docs")).unwrap();
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    let (port, server) = mock_server(vec![chat_response("Add lib module")]);
+
+    let output = generate(&tree, port)
+        .current_dir(tree.repo().join("docs"))
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "stderr: {}", stderr_of(&output));
+    assert!(server.join().unwrap()[0].body.contains("A\\tlib.rs"));
+}
+
+#[test]
 fn a_large_staged_patch_is_truncated() {
     let tree = TempTree::new("large");
     tree.stage_file("large.txt", &"line\n".repeat(20_000));
@@ -433,15 +461,30 @@ fn a_large_staged_patch_is_truncated() {
     assert!(described(&tree).ends_with("[diff truncated: showing first 64 KiB of 118 KiB]"));
 }
 
-// Colors and diff tools from the user's git config would garble the diff.
+// Colors and diff tools from the user's git config would garble the diff. A
+// textconv can decrypt a file that is staged encrypted.
 #[test]
 fn user_diff_settings_do_not_reach_the_model() {
     let tree = TempTree::new("diff-config");
     git(&tree, &["config", "color.diff", "always"]);
     git(&tree, &["config", "diff.external", "false"]);
+    git(&tree, &["config", "diff.secret.textconv", "echo decrypted"]);
+    std::fs::write(tree.repo().join(".git/info/attributes"), "* diff=secret").unwrap();
     tree.stage_file("lib.rs", "fn main() {}\n");
 
     assert!(described(&tree).ends_with("\n+fn main() {}\n"));
+}
+
+#[test]
+fn a_submodule_is_described_by_its_commit() {
+    let tree = TempTree::new("submodule");
+    git(&tree, &["config", "diff.submodule", "diff"]);
+    tree.stage_file("lib.rs", "fn main() {}\n");
+    git(&tree, &["commit", "-qm", "init"]);
+    git(&tree, &["clone", "-q", ".", "sub"]);
+    git(&tree, &["add", "sub"]);
+
+    assert!(described(&tree).contains("\n+Subproject commit "));
 }
 
 #[test]
@@ -455,8 +498,8 @@ fn a_non_repository_fails_before_config_loading() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     // git's own error is passed through, prefixed with the command that
-    // failed; lede adds no repository detection of its own.
-    assert!(stderr_of(&output).contains("git diff --cached"));
+    // failed.
+    assert!(stderr_of(&output).contains("not a git repository"));
     assert!(!tree.config_dir().exists());
 }
 

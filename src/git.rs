@@ -21,7 +21,10 @@ pub(crate) struct StagedChange {
 }
 
 fn run(args: &[&str]) -> anyhow::Result<String> {
+    // The defaults escape non-ASCII paths, and `diff.relative` hides staged
+    // files outside the current directory.
     let output = Command::new("git")
+        .args(["-c", "core.quotePath=false", "-c", "diff.relative=false"])
         .args(args)
         .output()
         .context("failed to run git; is it installed?")?;
@@ -35,12 +38,16 @@ fn run(args: &[&str]) -> anyhow::Result<String> {
 /// One view of the staged change. `--raw --patch` emits the complete file
 /// metadata and patch from one index read, so the two cannot describe
 /// different staged states. `--no-ext-diff` guards against user diff tools
-/// and `-M` collapses renames, so a moved file does not bloat the diff
-/// with its whole contents.
+/// and `--no-textconv` against filters that decrypt a staged file for
+/// display. `--submodule=short` keeps git from starting a second diff inside
+/// a submodule, which would run them there. `-M` collapses renames, so a moved
+/// file does not bloat the diff with its whole contents.
 ///
 /// The `split_once` leans on git's fixed output shape for this flag pair:
 /// the raw entries, one blank line, then the patch.
 pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
+    // Outside a repository `git diff` prints its usage instead of the reason.
+    run(&["rev-parse"])?;
     let out = run(&[
         "diff",
         "--cached",
@@ -48,6 +55,8 @@ pub(crate) fn staged_change() -> anyhow::Result<StagedChange> {
         "--patch",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
         "-M",
     ])?;
     if out.is_empty() {
@@ -82,21 +91,35 @@ fn raw_summary(raw: &str) -> anyhow::Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
-/// Cut at the last line boundary under `max`, never mid-codepoint, and say
-/// so, so the model knows it is reading a prefix.
+/// Cut at `max`, never mid-codepoint, and say so, so the model knows it is
+/// reading a prefix. The cut may fall inside a line: minified files have
+/// lines longer than `max`.
 fn truncate_diff(diff: String, max: usize) -> String {
     if diff.len() <= max {
         return diff;
     }
+    // Files up to an eighth of `max` in git's order, then the larger ones by
+    // size, so neither a lock file nor many small files push out the code.
+    // Only a file header can start with "diff --git": content is prefixed.
+    let mut files = Vec::new();
+    let mut rest = diff.as_str();
+    while let Some(newline) = rest.find("\ndiff --git ") {
+        let (file, tail) = rest.split_at(newline + 1);
+        files.push(file);
+        rest = tail;
+    }
+    files.push(rest);
+    files.sort_by_key(|file| file.len().max(max / 8));
+    let diff = files.concat();
+
     let mut end = max;
     while !diff.is_char_boundary(end) {
         end -= 1;
     }
-    let cut = diff[..end].rfind('\n').unwrap_or(end);
     format!(
         "{}\n\n[diff truncated: showing first {} KiB of {} KiB]",
-        &diff[..cut],
-        cut.div_ceil(1024),
+        &diff[..end],
+        end.div_ceil(1024),
         diff.len().div_ceil(1024),
     )
 }
@@ -113,12 +136,25 @@ mod tests {
     }
 
     #[test]
-    fn truncation_cuts_at_a_line_boundary() {
-        let diff = format!("{}\nline two is cut off here", "a".repeat(50));
-        let out = truncate_diff(diff, 60);
-        assert!(out.starts_with(&"a".repeat(50)));
-        assert!(!out.contains("line two"));
+    fn truncation_keeps_the_start_of_a_long_line() {
+        let out = truncate_diff(format!("@@ -0,0 +1 @@\n+{}", "a".repeat(100)), 60);
+        assert!(out.starts_with("@@ -0,0 +1 @@\n+aaaa"));
         assert!(out.contains("[diff truncated"));
+    }
+
+    #[test]
+    fn truncation_cuts_the_largest_file() {
+        let large = format!("diff --git large\n{}", "+line\n".repeat(20));
+        let small = "diff --git small\n+diff --git text\n";
+        let out = truncate_diff(format!("{large}{small}"), 80);
+        assert!(out.starts_with(&format!("{small}diff --git large\n+line\n")));
+    }
+
+    #[test]
+    fn truncation_keeps_small_files_in_order() {
+        let code = "diff --git code\n+fn\n";
+        let diff = format!("{code}{}", "diff --git snap\n".repeat(20));
+        assert!(truncate_diff(diff, 160).starts_with(code));
     }
 
     #[test]
