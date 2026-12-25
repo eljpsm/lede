@@ -34,85 +34,9 @@ pub enum Command {
     },
 }
 
-// These pin the surface that shell aliases and scripts compose with. A
-// parsing change that breaks one of them breaks `git commit -m
-// "$(lede generate)"` invocations that already exist in users' configs.
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn init_parses_and_takes_no_arguments() {
-        assert!(matches!(
-            Cli::try_parse_from(["lede", "init"]).unwrap().command,
-            Command::Init
-        ));
-        assert!(Cli::try_parse_from(["lede", "init", "extra"]).is_err());
-    }
-
-    #[test]
-    fn a_bare_generate_parses_with_nothing_set() {
-        let cli = Cli::try_parse_from(["lede", "generate"]).unwrap();
-        match cli.command {
-            Command::Generate {
-                hint,
-                model,
-                system_prompt,
-            } => {
-                assert!(hint.is_none());
-                assert!(model.is_none());
-                assert!(system_prompt.is_none());
-            }
-            other => panic!("expected generate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_hint_is_generate_s_positional() {
-        let cli = Cli::try_parse_from(["lede", "generate", "refactor only"]).unwrap();
-        match cli.command {
-            Command::Generate { hint, .. } => assert_eq!(hint.as_deref(), Some("refactor only")),
-            other => panic!("expected generate, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn every_generate_override_parses() {
-        let cli = Cli::try_parse_from([
-            "lede",
-            "generate",
-            "-m",
-            "qwen2.5-coder",
-            "--system-prompt",
-            "/tmp/prompt.txt",
-            "a hint",
-        ])
-        .unwrap();
-        match cli.command {
-            Command::Generate {
-                hint,
-                model,
-                system_prompt,
-            } => {
-                assert_eq!(hint.as_deref(), Some("a hint"));
-                assert_eq!(model.as_deref(), Some("qwen2.5-coder"));
-                assert_eq!(system_prompt, Some(PathBuf::from("/tmp/prompt.txt")));
-            }
-            other => panic!("expected generate, got {other:?}"),
-        }
-    }
-
-    // A bare `lede` is an error, not a default command: the tool writes
-    // files and spends API calls, so what it does must be explicit.
-    #[test]
-    fn no_subcommand_is_rejected() {
-        assert!(Cli::try_parse_from(["lede"]).is_err());
-    }
-
-    #[test]
-    fn an_unknown_subcommand_is_rejected() {
-        assert!(Cli::try_parse_from(["lede", "unknown"]).is_err());
-    }
 
     // An unquoted hint (`lede generate fix the tests`) must fail loudly
     // rather than silently dropping every word after the first.

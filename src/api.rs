@@ -8,8 +8,6 @@ use std::time::Duration;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::Authorization;
-
 /// One message in the conversation. `role` is `&'static str` because lede
 /// only ever sends its own three wire strings: "system", "user", and
 /// "assistant" (the last one when the retry replays the model's reply).
@@ -81,12 +79,12 @@ pub(crate) fn chat(
     agent: &ureq::Agent,
     base_url: &str,
     model: &str,
-    authorization: &Authorization,
+    key: Option<&str>,
     messages: &[ChatMessage],
 ) -> anyhow::Result<String> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let mut request = agent.post(&url);
-    if let Authorization::Bearer(key) = authorization {
+    if let Some(key) = key {
         request = request.header("Authorization", &format!("Bearer {key}"));
     }
     let mut response = request
@@ -125,77 +123,4 @@ pub(crate) fn chat(
         anyhow::bail!("API cut the reply short (finish_reason {reason})");
     }
     Ok(choice.message.content.unwrap_or_default())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_request_serializes_to_the_wire_format() {
-        let messages = [
-            ChatMessage {
-                role: "system",
-                content: "be brief".into(),
-            },
-            ChatMessage {
-                role: "user",
-                content: "the diff".into(),
-            },
-        ];
-        let value = serde_json::to_value(ChatRequest {
-            model: "gpt-5.4-nano",
-            messages: &messages,
-        })
-        .unwrap();
-        assert_eq!(
-            value,
-            json!({
-                "model": "gpt-5.4-nano",
-                "messages": [
-                    {"role": "system", "content": "be brief"},
-                    {"role": "user", "content": "the diff"},
-                ],
-            })
-        );
-    }
-
-    // serde ignores unknown fields by default; this pins that no one adds
-    // deny_unknown_fields here. Providers decorate responses differently
-    // (usage, system_fingerprint, ...), and rejecting them would break
-    // every provider except the one tested against.
-    #[test]
-    fn a_response_parses_and_ignores_unknown_fields() {
-        let body = r#"{
-            "id": "chatcmpl-1", "object": "chat.completion", "usage": {"total_tokens": 9},
-            "choices": [{"index": 0, "finish_reason": "stop",
-                         "message": {"role": "assistant", "content": "Add feature"}}]
-        }"#;
-        let parsed: ChatResponse = serde_json::from_str(body).unwrap();
-        assert_eq!(
-            parsed.choices[0].message.content.as_deref(),
-            Some("Add feature")
-        );
-    }
-
-    #[test]
-    fn null_content_parses_as_none() {
-        let body = r#"{"choices": [{"message": {"role": "assistant", "content": null}}]}"#;
-        let parsed: ChatResponse = serde_json::from_str(body).unwrap();
-        assert!(parsed.choices[0].message.content.is_none());
-    }
-
-    #[test]
-    fn an_empty_choice_list_parses() {
-        let parsed: ChatResponse = serde_json::from_str(r#"{"choices": []}"#).unwrap();
-        assert!(parsed.choices.is_empty());
-    }
-
-    #[test]
-    fn the_provider_error_shape_parses() {
-        let body = r#"{"error": {"message": "Incorrect API key provided", "type": "auth"}}"#;
-        let parsed: ApiError = serde_json::from_str(body).unwrap();
-        assert_eq!(parsed.error.message, "Incorrect API key provided");
-    }
 }

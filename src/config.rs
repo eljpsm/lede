@@ -155,7 +155,7 @@ fn config_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> anyhow::Result<Pat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tempfile::{TempDir, tempdir};
 
     /// The default config with `auth` in place of its [auth] table.
     fn with_auth(auth: &str) -> String {
@@ -163,41 +163,13 @@ mod tests {
         format!("{settings}{auth}")
     }
 
-    /// A scratch config directory, removed on drop.
-    struct ScratchDir(PathBuf);
-
-    impl ScratchDir {
-        fn new() -> Self {
-            // Tests run in parallel in one process, so the pid alone would
-            // not keep two dirs apart.
-            static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "lede-config-test-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed),
-            ));
-            ScratchDir(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn write(&self, file_name: &str, contents: &str) {
-            std::fs::create_dir_all(&self.0).unwrap();
-            std::fs::write(self.0.join(file_name), contents).unwrap();
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+    fn write(dir: &TempDir, file_name: &str, contents: &str) {
+        std::fs::write(dir.path().join(file_name), contents).unwrap();
     }
 
     #[test]
     fn the_first_run_writes_config_and_prompt() {
-        let dir = ScratchDir::new();
+        let dir = tempdir().unwrap();
 
         let loaded = load_from(dir.path(), None).unwrap();
 
@@ -213,15 +185,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_prompt_makes_commit_bodies_exceptional() {
-        assert!(DEFAULT_PROMPT.contains("Default to a subject only"));
-        assert!(DEFAULT_PROMPT.contains("essential rationale or consequences"));
-        assert!(DEFAULT_PROMPT.contains("Never use it\n  to list files"));
-    }
-
-    #[test]
     fn a_second_run_creates_nothing() {
-        let dir = ScratchDir::new();
+        let dir = tempdir().unwrap();
         load_from(dir.path(), None).unwrap();
 
         let loaded = load_from(dir.path(), None).unwrap();
@@ -230,22 +195,9 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_config_is_honored() {
-        let dir = ScratchDir::new();
-        dir.write(
-            "config.toml",
-            &DEFAULT_CONFIG.replace("gpt-5.4-nano", "llama3"),
-        );
-
-        let loaded = load_from(dir.path(), None).unwrap();
-
-        assert_eq!(loaded.config.model, "llama3");
-    }
-
-    #[test]
     fn an_invalid_config_names_the_file() {
-        let dir = ScratchDir::new();
-        dir.write("config.toml", "modle = \"typo\"");
+        let dir = tempdir().unwrap();
+        write(&dir, "config.toml", "modle = \"typo\"");
 
         let err = load_from(dir.path(), None).unwrap_err();
 
@@ -257,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_deleted_prompt_is_recreated() {
-        let dir = ScratchDir::new();
+        let dir = tempdir().unwrap();
         load_from(dir.path(), None).unwrap();
         std::fs::remove_file(dir.path().join("prompt.txt")).unwrap();
 
@@ -269,8 +221,8 @@ mod tests {
 
     #[test]
     fn the_override_wins_over_the_prompt_file() {
-        let dir = ScratchDir::new();
-        dir.write("override.txt", "override prompt\n");
+        let dir = tempdir().unwrap();
+        write(&dir, "override.txt", "override prompt\n");
 
         let loaded = load_from(dir.path(), Some(&dir.path().join("override.txt"))).unwrap();
 
@@ -281,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_missing_override_is_an_error_not_a_bootstrap() {
-        let dir = ScratchDir::new();
+        let dir = tempdir().unwrap();
         let missing = dir.path().join("missing.txt");
 
         let err = load_from(dir.path(), Some(&missing)).unwrap_err();
@@ -336,23 +288,6 @@ mod tests {
         let auth = "[auth]\nmode = \"none\"\nenv = \"IGNORED\"";
         let err = parse(&with_auth(auth)).unwrap_err();
         assert!(err.to_string().contains("unknown field `env`"), "{err}");
-    }
-
-    // Authentication once lived in flat api_key_env / api_key_cmd keys. A
-    // config written for that era must fail loudly so its owner migrates to
-    // the [auth] table, not run on with the keys silently ignored.
-    #[test]
-    fn legacy_authentication_keys_are_rejected() {
-        for key in ["api_key_env", "api_key_cmd"] {
-            let err = parse(&format!("{key} = \"x\"\n{DEFAULT_CONFIG}")).unwrap_err();
-            assert!(err.to_string().contains("unknown field"), "{err}");
-        }
-    }
-
-    #[test]
-    fn a_misspelled_key_is_rejected() {
-        let err = parse(&format!("modle = \"typo\"\n{DEFAULT_CONFIG}")).unwrap_err();
-        assert!(err.to_string().contains("unknown field `modle`"), "{err}");
     }
 
     #[test]

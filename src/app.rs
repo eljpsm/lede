@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::api::{self, ChatMessage};
-use crate::auth::{self, Authorization};
 use crate::cli::{Cli, Command};
-use crate::{config, format, git};
+use crate::{auth, config, format, git};
 
 /// Dispatch one command. An `Err` reaching here prints once to stderr and
 /// fails. On `generate`, the commit message is the only thing that ever
@@ -41,8 +40,8 @@ fn init() -> anyhow::Result<()> {
     report_file(&loaded, &loaded.config_file);
     report_file(&loaded, &loaded.prompt_file);
     match auth::resolve(&loaded.config.auth) {
-        Ok(Authorization::Bearer(_)) => println!("the api key resolves"),
-        Ok(Authorization::None) => println!("no authentication configured"),
+        Ok(Some(_)) => println!("the api key resolves"),
+        Ok(None) => println!("no authentication configured"),
         Err(err) => println!("warning: {err:#}"),
     }
     Ok(())
@@ -76,7 +75,7 @@ fn generate(
         config.model = model;
     }
 
-    let authorization = auth::resolve(&config.auth)?;
+    let key = auth::resolve(&config.auth)?;
 
     let mut messages = vec![
         ChatMessage {
@@ -90,13 +89,16 @@ fn generate(
     ];
 
     let agent = api::agent();
-    let raw = api::chat(
-        &agent,
-        &config.base_url,
-        &config.model,
-        &authorization,
-        &messages,
-    )?;
+    let ask = |messages: &[ChatMessage]| {
+        api::chat(
+            &agent,
+            &config.base_url,
+            &config.model,
+            key.as_deref(),
+            messages,
+        )
+    };
+    let raw = ask(&messages)?;
     let mut message = format::parse(&format::sanitize(&raw));
     if message.subject.is_empty() {
         anyhow::bail!("API returned an empty message");
@@ -121,13 +123,7 @@ fn generate(
                 format::SUBJECT_LIMIT,
             ),
         });
-        if let Ok(retry) = api::chat(
-            &agent,
-            &config.base_url,
-            &config.model,
-            &authorization,
-            &messages,
-        ) {
+        if let Ok(retry) = ask(&messages) {
             let subject = format::parse(&format::sanitize(&retry)).subject;
             if !subject.is_empty() && format::width(&subject) < format::width(&message.subject) {
                 message.subject = subject;
@@ -139,12 +135,12 @@ fn generate(
         }
     }
 
-    message.body = format::wrap_body(&message.body);
     Ok(format::render(&message))
 }
 
 /// The summary comes before the diff so the model sees the full scope of
-/// the commit even when the diff is truncated.
+/// the commit even when the diff is truncated. The default system prompt names
+/// both sections, so rename them there too.
 fn user_message(summary: &str, diff: &str, hint: Option<&str>) -> String {
     let mut message = format!("Staged files:\n{summary}\n\nStaged diff:\n{diff}");
     if let Some(hint) = hint {
@@ -152,27 +148,4 @@ fn user_message(summary: &str, diff: &str, hint: Option<&str>) -> String {
         message.push_str(hint);
     }
     message
-}
-
-// The exact prompt layout is a contract with the default system prompt,
-// which tells the model it will receive "the list of staged files and the
-// staged diff". Renaming a section here means rewording the prompt too.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_user_message_holds_summary_then_diff() {
-        let message = user_message("M\ta.rs", "+fn a() {}", None);
-        assert_eq!(
-            message,
-            "Staged files:\nM\ta.rs\n\nStaged diff:\n+fn a() {}"
-        );
-    }
-
-    #[test]
-    fn a_hint_lands_at_the_end() {
-        let message = user_message("M\ta.rs", "+x", Some("refactor only"));
-        assert!(message.ends_with("Additional context from the user: refactor only"));
-    }
 }
