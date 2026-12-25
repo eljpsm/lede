@@ -7,6 +7,8 @@
 //! To add a mode, add an `AuthConfig` variant, a matching `Authorization`
 //! carrier, an arm in `resolve`, and the header handling in `api::chat`.
 
+use std::process::{Command, Stdio};
+
 use anyhow::Context;
 use serde::Deserialize;
 
@@ -21,22 +23,12 @@ pub(crate) enum AuthConfig {
     /// No credentials at all, for local endpoints like Ollama.
     None {},
     /// A bearer token: read from the named environment variable, or from
-    /// the command's stdout when the variable is not set.
+    /// the command's stdout when the variable is not set or not named. No
+    /// name is assumed, or one provider's key could go to another.
     Bearer {
-        #[serde(default = "default_env")]
-        env: String,
-        #[serde(default)]
+        env: Option<String>,
         command: Option<String>,
     },
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        AuthConfig::Bearer {
-            env: default_env(),
-            command: None,
-        }
-    }
 }
 
 /// What `api::chat` attaches to the request: nothing, or a resolved token
@@ -54,8 +46,8 @@ pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
     match config {
         AuthConfig::None {} => Ok(Authorization::None),
         AuthConfig::Bearer { env, command } => {
-            resolve_bearer(env, command.as_deref(), std::env::var(env).ok())
-                .map(Authorization::Bearer)
+            let env_value = env.as_ref().and_then(|name| std::env::var(name).ok());
+            resolve_bearer(env.as_deref(), command.as_deref(), env_value).map(Authorization::Bearer)
         }
     }
 }
@@ -65,45 +57,48 @@ pub(crate) fn resolve(config: &AuthConfig) -> anyhow::Result<Authorization> {
 /// can vary the environment without touching process-wide state.
 ///
 /// The command runs through `sh -c`, so arguments and pipes work without
-/// lede doing any word splitting of its own. Its stdin is closed, but a
-/// tool that prompts on the controlling terminal (a pinentry, a keyring
-/// unlock) still can; lede waits for it, so that is not a hang.
+/// lede doing any word splitting of its own. It keeps stdin and stderr, as
+/// in `$(...)`, so it can prompt.
 fn resolve_bearer(
-    env: &str,
+    env: Option<&str>,
     command: Option<&str>,
     env_value: Option<String>,
 ) -> anyhow::Result<String> {
-    if let Some(key) = env_value.filter(|key| !key.trim().is_empty()) {
-        return Ok(key);
+    if let Some(key) = env_value.as_deref().and_then(first_line) {
+        return Ok(key.to_owned());
     }
     let Some(command) = command.filter(|command| !command.trim().is_empty()) else {
-        anyhow::bail!("environment variable {env} is not set (set it, or configure auth.command)");
+        match env {
+            Some(env) => anyhow::bail!(
+                "environment variable {env} is not set (set it, or configure auth.command)"
+            ),
+            None => anyhow::bail!("no API key configured (set auth.env or auth.command)"),
+        }
     };
-    let output = std::process::Command::new("sh")
+    let output = Command::new("sh")
         .arg("-c")
         .arg(command)
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
         .output()
         .with_context(|| format!("failed to run auth command {command:?}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("auth command {command:?} failed: {}", stderr.trim());
+        anyhow::bail!("auth command {command:?} failed: {}", output.status);
     }
-    // Trimmed because nearly every secret tool prints a trailing newline,
-    // and a newline inside a header value would break the request.
-    let key = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if key.is_empty() {
-        anyhow::bail!("auth command {command:?} printed nothing");
-    }
-    Ok(key)
+    first_line(&String::from_utf8_lossy(&output.stdout))
+        .map(str::to_owned)
+        .with_context(|| format!("auth command {command:?} printed nothing"))
 }
 
-fn default_env() -> String {
-    "OPENAI_API_KEY".to_owned()
+/// The key is the first line, as for `pass -c`: a password manager entry may
+/// hold notes below it, and a newline in a header value breaks the request.
+fn first_line(text: &str) -> Option<&str> {
+    text.trim().lines().next()
 }
 
 // Shell one-liners (`echo`, `printf`, `true`) stand in for the user's real
-// secret manager: the contract under test is stdout, stderr, and exit
-// status, which is all resolve_bearer ever sees of the real one.
+// secret manager: the contract under test is stdout and exit status, which
+// is all resolve_bearer ever sees of the real one.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,9 +114,9 @@ mod tests {
     #[test]
     fn the_environment_wins_over_the_command() {
         let key = resolve_bearer(
-            "OPENAI_API_KEY",
+            Some("OPENAI_API_KEY"),
             Some("echo from-command"),
-            Some("from-env".to_owned()),
+            Some("from-env\r\n".to_owned()),
         );
         assert_eq!(key.unwrap(), "from-env");
     }
@@ -129,7 +124,7 @@ mod tests {
     #[test]
     fn a_blank_environment_falls_through_to_the_command() {
         let key = resolve_bearer(
-            "OPENAI_API_KEY",
+            Some("OPENAI_API_KEY"),
             Some("echo from-command"),
             Some("  ".to_owned()),
         );
@@ -137,41 +132,45 @@ mod tests {
     }
 
     #[test]
-    fn the_command_key_is_trimmed() {
-        let key = resolve_bearer("OPENAI_API_KEY", Some("printf ' key \\n'"), None);
+    fn the_command_key_is_its_first_line() {
+        let key = resolve_bearer(
+            Some("OPENAI_API_KEY"),
+            Some("printf ' key\\nuser: me\\n'"),
+            None,
+        );
         assert_eq!(key.unwrap(), "key");
     }
 
     #[test]
-    fn a_failing_command_reports_its_stderr() {
-        let err = resolve_bearer(
-            "OPENAI_API_KEY",
-            Some("echo broken vault >&2; exit 1"),
-            None,
-        )
-        .unwrap_err();
-        let rendered = format!("{err:#}");
-        assert!(rendered.contains("auth command"), "{rendered}");
-        assert!(rendered.contains("broken vault"), "{rendered}");
+    fn a_failing_command_is_an_error_whatever_it_prints() {
+        let err = resolve_bearer(None, Some("echo locked; exit 3"), None).unwrap_err();
+        assert!(format!("{err:#}").contains("exit status: 3"), "{err:#}");
     }
 
     #[test]
     fn a_silent_command_is_an_error() {
-        let err = resolve_bearer("OPENAI_API_KEY", Some("true"), None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), Some("true"), None).unwrap_err();
         assert!(format!("{err:#}").contains("printed nothing"), "{err:#}");
     }
 
     #[test]
     fn neither_source_names_the_variable() {
-        let err = resolve_bearer("OPENAI_API_KEY", None, None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), None, None).unwrap_err();
         let rendered = format!("{err:#}");
         assert!(rendered.contains("OPENAI_API_KEY is not set"), "{rendered}");
         assert!(rendered.contains("auth.command"), "{rendered}");
     }
 
     #[test]
+    fn no_source_at_all_names_both_settings() {
+        let err = resolve_bearer(None, None, None).unwrap_err();
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("auth.env or auth.command"), "{rendered}");
+    }
+
+    #[test]
     fn a_blank_command_counts_as_no_command() {
-        let err = resolve_bearer("OPENAI_API_KEY", Some("  "), None).unwrap_err();
+        let err = resolve_bearer(Some("OPENAI_API_KEY"), Some("  "), None).unwrap_err();
         assert!(
             format!("{err:#}").contains("OPENAI_API_KEY is not set"),
             "{err:#}"

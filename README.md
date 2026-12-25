@@ -78,10 +78,11 @@ env = "OPENAI_API_KEY"
 # command = "pass show openai"
 ```
 
-The environment variable wins when both sources are set. `command` suits a
-password manager or keyring: `pass show openai`, `op read op://dev/openai/key`,
-or `secret-tool lookup service openai`. It runs through `sh` and may prompt or
-wait until interrupted.
+The environment variable wins when both sources are set. Leave `env` out to
+always run the command. `command` suits a password manager or keyring:
+`pass show openai`, `op read op://dev/openai/key`, or
+`secret-tool lookup service openai`. It runs through `sh` and may prompt or wait
+until interrupted.
 
 Use no authentication for a local endpoint that does not need a key:
 
