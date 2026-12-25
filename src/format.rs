@@ -57,17 +57,11 @@ pub(crate) fn subject_fits(subject: &str) -> bool {
     width(subject) <= SUBJECT_LIMIT
 }
 
-/// Cut at the last word boundary within the limit; hard cut if the subject
-/// is a single long word. No ellipsis: git subjects conventionally just end.
+/// Keep the words that fit; hard cut if the first is longer than the limit.
+/// No ellipsis: git subjects conventionally just end.
 pub(crate) fn truncate_subject(subject: &str) -> String {
-    if subject_fits(subject) {
-        return subject.to_owned();
-    }
-    let cut: String = subject.chars().take(SUBJECT_LIMIT).collect();
-    match cut.rfind(' ') {
-        Some(i) if i > 0 => cut[..i].trim_end().to_owned(),
-        _ => cut,
-    }
+    let lines = wrap_line(subject, SUBJECT_LIMIT);
+    lines[0].chars().take(SUBJECT_LIMIT).collect()
 }
 
 /// Wrap body lines at 72 columns. Lines are never joined, so bullet lists
@@ -214,7 +208,8 @@ mod tests {
         assert!(subject_fits(&cut));
         assert!(!cut.ends_with(' '));
         assert!(long.starts_with(&cut));
-        assert_eq!(cut, "Add a very long subject line that keeps going");
+        // Exactly 50 characters.
+        assert_eq!(cut, "Add a very long subject line that keeps going well");
     }
 
     #[test]
