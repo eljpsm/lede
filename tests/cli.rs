@@ -411,7 +411,7 @@ fn a_non_json_error_body_is_shown_as_it_is() {
 fn an_empty_reply_is_an_error() {
     let tree = TempTree::new("empty-reply");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    let (port, _server) = mock_server(vec![chat_response("")]);
+    let (port, _server) = mock_server(vec![chat_response("```\n```")]);
 
     let output = lede(&tree, port, &[]);
 

@@ -103,6 +103,9 @@ fn generate(
         &messages,
     )?;
     let mut message = format::parse(&format::sanitize(&raw));
+    if message.subject.is_empty() {
+        anyhow::bail!("API returned an empty message");
+    }
 
     // The system prompt asks for a 50-character subject, but the reply is
     // not trusted: one retry asks the model to shorten, and a word-boundary
