@@ -91,8 +91,9 @@ fn raw_summary(raw: &str) -> anyhow::Result<String> {
         .map(|lines| lines.join("\n"))
 }
 
-/// Cut at the last line boundary under `max`, never mid-codepoint, and say
-/// so, so the model knows it is reading a prefix.
+/// Cut at `max`, never mid-codepoint, and say so, so the model knows it is
+/// reading a prefix. The cut may fall inside a line: minified files have
+/// lines longer than `max`.
 fn truncate_diff(diff: String, max: usize) -> String {
     if diff.len() <= max {
         return diff;
@@ -115,11 +116,10 @@ fn truncate_diff(diff: String, max: usize) -> String {
     while !diff.is_char_boundary(end) {
         end -= 1;
     }
-    let cut = diff[..end].rfind('\n').unwrap_or(end);
     format!(
         "{}\n\n[diff truncated: showing first {} KiB of {} KiB]",
-        &diff[..cut],
-        cut.div_ceil(1024),
+        &diff[..end],
+        end.div_ceil(1024),
         diff.len().div_ceil(1024),
     )
 }
@@ -136,11 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn truncation_cuts_at_a_line_boundary() {
-        let diff = format!("{}\nline two is cut off here", "a".repeat(50));
-        let out = truncate_diff(diff, 60);
-        assert!(out.starts_with(&"a".repeat(50)));
-        assert!(!out.contains("line two"));
+    fn truncation_keeps_the_start_of_a_long_line() {
+        let out = truncate_diff(format!("@@ -0,0 +1 @@\n+{}", "a".repeat(100)), 60);
+        assert!(out.starts_with("@@ -0,0 +1 @@\n+aaaa"));
         assert!(out.contains("[diff truncated"));
     }
 
