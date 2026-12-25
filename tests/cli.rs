@@ -178,6 +178,15 @@ fn lede(tree: &TempTree, port: u16, args: &[&str]) -> Output {
     generate(tree, port).args(args).output().unwrap()
 }
 
+/// Write the config.toml that `init` would, with `auth` as its [auth] table.
+fn configure_auth(tree: &TempTree, auth: &str) {
+    lede_init(tree, None);
+    let file = tree.config_dir().join("config.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    let (settings, _) = config.split_once("[auth]").unwrap();
+    std::fs::write(file, format!("{settings}[auth]\n{auth}")).unwrap();
+}
+
 /// The user message of the only request a run makes.
 fn described(tree: &TempTree) -> String {
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
@@ -509,12 +518,10 @@ fn a_non_repository_fails_before_config_loading() {
 fn the_key_command_prompts_and_supplies_the_key() {
     let tree = TempTree::new("key-cmd");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    std::fs::create_dir_all(tree.config_dir()).unwrap();
-    std::fs::write(
-        tree.config_dir().join("config.toml"),
-        "[auth]\nmode = \"bearer\"\ncommand = \"echo Password: >&2; read key; echo $key\"\n",
-    )
-    .unwrap();
+    configure_auth(
+        &tree,
+        "mode = \"bearer\"\ncommand = \"echo Password: >&2; read key; echo $key\"\n",
+    );
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
     let typed = tree.home().join("typed");
     std::fs::write(&typed, "key-from-command\n").unwrap();
@@ -541,12 +548,7 @@ fn the_key_command_prompts_and_supplies_the_key() {
 fn no_authentication_omits_the_authorization_header() {
     let tree = TempTree::new("no-auth");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    std::fs::create_dir_all(tree.config_dir()).unwrap();
-    std::fs::write(
-        tree.config_dir().join("config.toml"),
-        "[auth]\nmode = \"none\"\n",
-    )
-    .unwrap();
+    configure_auth(&tree, "mode = \"none\"\n");
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
 
     let output = generate(&tree, port)
@@ -611,11 +613,9 @@ fn init_writes_the_default_files_and_reports_them() {
 fn a_second_init_keeps_edited_files() {
     let tree = TempTree::new("init-again");
     lede_init(&tree, Some("test-key"));
-    std::fs::write(
-        tree.config_dir().join("config.toml"),
-        "model = \"llama3\"\n",
-    )
-    .unwrap();
+    let file = tree.config_dir().join("config.toml");
+    let edited = std::fs::read_to_string(&file).unwrap() + "# mine\n";
+    std::fs::write(&file, &edited).unwrap();
 
     let output = lede_init(&tree, Some("test-key"));
 
@@ -623,8 +623,7 @@ fn a_second_init_keeps_edited_files() {
     let stdout = stdout_of(&output);
     assert!(!stdout.contains("wrote"), "stdout: {stdout}");
     assert!(stdout.contains("kept existing"), "stdout: {stdout}");
-    let config = std::fs::read_to_string(tree.config_dir().join("config.toml")).unwrap();
-    assert_eq!(config, "model = \"llama3\"\n");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), edited);
 }
 
 // The check is advisory: the files were written, so init succeeds and the

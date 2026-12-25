@@ -64,23 +64,12 @@ Rules:
 /// `deny_unknown_fields` turns a misspelled key into a parse error rather
 /// than a setting that is silently ignored.
 #[derive(Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub base_url: String,
     pub model: String,
     pub system_prompt_file: String,
     pub auth: AuthConfig,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Config {
-            base_url: "https://api.openai.com/v1".to_owned(),
-            model: "gpt-5.4-nano".to_owned(),
-            system_prompt_file: "prompt.txt".to_owned(),
-            auth: AuthConfig::default(),
-        }
-    }
 }
 
 /// Everything `app` needs from disk, plus where it came from and which
@@ -181,6 +170,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The default config with `auth` in place of its [auth] table.
+    fn with_auth(auth: &str) -> String {
+        let (settings, _) = DEFAULT_CONFIG.split_once("[auth]").unwrap();
+        format!("{settings}{auth}")
+    }
+
     /// A scratch config directory, removed on drop.
     struct ScratchDir(PathBuf);
 
@@ -219,7 +214,7 @@ mod tests {
 
         let loaded = load_from(dir.path(), None).unwrap();
 
-        assert_eq!(loaded.config, Config::default());
+        assert_eq!(loaded.config, parse(DEFAULT_CONFIG).unwrap());
         assert_eq!(loaded.system_prompt, DEFAULT_PROMPT);
         assert_eq!(
             loaded.created,
@@ -250,7 +245,10 @@ mod tests {
     #[test]
     fn an_edited_config_is_honored() {
         let dir = ScratchDir::new();
-        dir.write("config.toml", "model = \"llama3\"");
+        dir.write(
+            "config.toml",
+            &DEFAULT_CONFIG.replace("gpt-5.4-nano", "llama3"),
+        );
 
         let loaded = load_from(dir.path(), None).unwrap();
 
@@ -264,7 +262,10 @@ mod tests {
 
         let err = load_from(dir.path(), None).unwrap_err();
 
-        assert!(format!("{err:#}").contains("invalid config"), "{err:#}");
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains("invalid config"), "{rendered}");
+        assert!(rendered.contains("config.toml"), "{rendered}");
+        assert!(rendered.contains("unknown field `modle`"), "{rendered}");
     }
 
     #[test]
@@ -286,7 +287,7 @@ mod tests {
         let custom = dir.path().join("custom.txt");
         dir.write(
             "config.toml",
-            &format!("system_prompt_file = \"{}\"", custom.display()),
+            &DEFAULT_CONFIG.replace("prompt.txt", custom.to_str().unwrap()),
         );
 
         let loaded = load_from(dir.path(), None).unwrap();
@@ -299,7 +300,7 @@ mod tests {
         let dir = ScratchDir::new();
         dir.write(
             "config.toml",
-            "system_prompt_file = \"/nonexistent/prompt.txt\"",
+            &DEFAULT_CONFIG.replace("prompt.txt", "/nonexistent/prompt.txt"),
         );
 
         let err = load_from(dir.path(), None).unwrap_err();
@@ -337,24 +338,11 @@ mod tests {
         assert!(!missing.exists());
     }
 
+    // Without this, OPENAI_API_KEY could go to whatever server base_url names.
     #[test]
-    fn an_empty_config_yields_the_defaults() {
-        assert_eq!(parse("").unwrap(), Config::default());
-    }
-
-    // Guards the template against drift: the file written on first run must
-    // mean exactly what the built-in defaults mean.
-    #[test]
-    fn the_default_template_matches_the_defaults() {
-        assert_eq!(parse(DEFAULT_CONFIG).unwrap(), Config::default());
-    }
-
-    #[test]
-    fn a_partial_config_keeps_the_other_defaults() {
-        let config = parse("model = \"llama3\"").unwrap();
-        assert_eq!(config.model, "llama3");
-        assert_eq!(config.base_url, Config::default().base_url);
-        assert_eq!(config.auth, AuthConfig::default());
+    fn a_config_without_auth_is_an_error() {
+        let err = parse(&with_auth("")).unwrap_err();
+        assert!(err.to_string().contains("missing field `auth`"), "{err}");
     }
 
     #[test]
@@ -386,13 +374,15 @@ mod tests {
 
     #[test]
     fn no_authentication_parses() {
-        let config = parse("[auth]\nmode = \"none\"").unwrap();
+        let config = parse(&with_auth("[auth]\nmode = \"none\"")).unwrap();
         assert_eq!(config.auth, AuthConfig::None {});
     }
 
     #[test]
     fn no_authentication_rejects_bearer_fields() {
-        assert!(parse("[auth]\nmode = \"none\"\nenv = \"IGNORED\"").is_err());
+        let auth = "[auth]\nmode = \"none\"\nenv = \"IGNORED\"";
+        let err = parse(&with_auth(auth)).unwrap_err();
+        assert!(err.to_string().contains("unknown field `env`"), "{err}");
     }
 
     // Authentication once lived in flat api_key_env / api_key_cmd keys. A
@@ -400,13 +390,16 @@ mod tests {
     // the [auth] table, not run on with the keys silently ignored.
     #[test]
     fn legacy_authentication_keys_are_rejected() {
-        assert!(parse("api_key_env = \"OPENAI_API_KEY\"").is_err());
-        assert!(parse("api_key_cmd = \"pass show openai\"").is_err());
+        for key in ["api_key_env", "api_key_cmd"] {
+            let err = parse(&format!("{key} = \"x\"\n{DEFAULT_CONFIG}")).unwrap_err();
+            assert!(err.to_string().contains("unknown field"), "{err}");
+        }
     }
 
     #[test]
     fn a_misspelled_key_is_rejected() {
-        assert!(parse("modle = \"typo\"").is_err());
+        let err = parse(&format!("modle = \"typo\"\n{DEFAULT_CONFIG}")).unwrap_err();
+        assert!(err.to_string().contains("unknown field `modle`"), "{err}");
     }
 
     #[test]

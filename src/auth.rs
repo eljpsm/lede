@@ -31,15 +31,6 @@ pub(crate) enum AuthConfig {
     },
 }
 
-impl Default for AuthConfig {
-    fn default() -> Self {
-        AuthConfig::Bearer {
-            env: Some("OPENAI_API_KEY".to_owned()),
-            command: None,
-        }
-    }
-}
-
 /// What `api::chat` attaches to the request: nothing, or a resolved token
 /// for an Authorization header. Separate from `AuthConfig` so the rest of
 /// the program never sees where a credential came from.
