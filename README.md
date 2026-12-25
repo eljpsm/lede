@@ -36,8 +36,8 @@ lede generate
 # Create a message with a hint.
 lede generate "refactor only, no behavior change"
 
-# Use a specific model and base URL.
-lede generate --base-url http://localhost:11434/v1 -m qwen2.5-coder
+# Use a specific model.
+lede generate -m gpt-5.4-mini
 
 # Commit the message directly.
 git commit -m "$(lede generate)"
@@ -66,9 +66,6 @@ base_url = "https://api.openai.com/v1"
 
 # Model to request.
 model = "gpt-5.4-nano"
-
-# System prompt file, relative to this directory.
-system_prompt_file = "prompt.txt"
 
 [auth]
 mode = "bearer"

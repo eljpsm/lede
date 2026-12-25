@@ -1,8 +1,7 @@
 //! End-to-end tests of the binary: exit codes, stdout bytes, and the
 //! requests that actually leave for the API. Every run gets a scratch HOME
-//! and an empty environment, so the developer's real config is never read and
-//! first-run bootstrap is exercised every time, and a mock chat-completions
-//! server, so no test needs a network or a key.
+//! and an empty environment, so the developer's real config is never read, and
+//! a mock chat-completions server, so no test needs a network or a key.
 //!
 //! The unit tests cover the pieces. These cover the claim the pieces exist
 //! to make: that inside `git commit -m "$(lede generate)"`, stdout is exactly one
@@ -165,28 +164,28 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// `lede generate` pointed at the mock server, with a fake key in the
+/// `lede generate` configured for the mock server, with a fake key in the
 /// environment.
 fn generate(tree: &TempTree, port: u16) -> Command {
+    let auth = "[auth]\nmode = \"bearer\"\nenv = \"OPENAI_API_KEY\"\n";
+    generate_with_auth(tree, port, auth)
+}
+
+/// The same with `auth` as the [auth] table.
+fn generate_with_auth(tree: &TempTree, port: u16, auth: &str) -> Command {
+    std::fs::create_dir_all(tree.config_dir()).unwrap();
+    std::fs::write(
+        tree.config_dir().join("config.toml"),
+        format!("base_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"llama3\"\n{auth}"),
+    )
+    .unwrap();
     let mut command = command(tree, env!("CARGO_BIN_EXE_lede"));
-    command
-        .env("OPENAI_API_KEY", "test-key")
-        .args(["generate", "--base-url"])
-        .arg(format!("http://127.0.0.1:{port}/v1"));
+    command.env("OPENAI_API_KEY", "test-key").arg("generate");
     command
 }
 
 fn lede(tree: &TempTree, port: u16, args: &[&str]) -> Output {
     generate(tree, port).args(args).output().unwrap()
-}
-
-/// Write the config.toml that `init` would, with `auth` as its [auth] table.
-fn configure_auth(tree: &TempTree, auth: &str) {
-    lede_init(tree, None);
-    let file = tree.config_dir().join("config.toml");
-    let config = std::fs::read_to_string(&file).unwrap();
-    let (settings, _) = config.split_once("[auth]").unwrap();
-    std::fs::write(file, format!("{settings}[auth]\n{auth}")).unwrap();
 }
 
 /// The user message of the only request a run makes.
@@ -223,10 +222,8 @@ fn a_staged_change_yields_one_formatted_message_on_stdout() {
         "Add lib module\n\nStub out the entry point.\n"
     );
 
-    // First run bootstrapped the config, reported on stderr only.
+    // The missing prompt file was written, reported on stderr only.
     assert!(stderr_of(&output).contains("wrote"));
-    assert!(tree.config_dir().join("config.toml").is_file());
-    assert!(tree.config_dir().join("prompt.txt").is_file());
 
     // The request carried the system prompt, the file list, and the diff.
     let requests = server.join().unwrap();
@@ -470,13 +467,14 @@ fn a_reply_with_no_choices_is_an_error() {
 }
 
 #[test]
-fn nothing_staged_fails_before_any_request() {
+fn nothing_staged_fails_before_config_loading() {
     let tree = TempTree::new("nothing-staged");
     std::fs::write(tree.repo().join("untracked.txt"), "untracked\n").unwrap();
 
-    // Port 1 refuses connections, so reaching the API at all would surface
-    // as a connection error instead of the message asserted below.
-    let output = lede(&tree, 1, &[]);
+    let output = command(&tree, env!("CARGO_BIN_EXE_lede"))
+        .arg("generate")
+        .output()
+        .unwrap();
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -582,7 +580,11 @@ fn a_non_repository_fails_before_config_loading() {
     let dir = tree.root.path().join("not-repo");
     std::fs::create_dir_all(&dir).unwrap();
 
-    let output = generate(&tree, 1).current_dir(dir).output().unwrap();
+    let output = command(&tree, env!("CARGO_BIN_EXE_lede"))
+        .current_dir(dir)
+        .arg("generate")
+        .output()
+        .unwrap();
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -598,15 +600,12 @@ fn a_non_repository_fails_before_config_loading() {
 fn the_key_command_prompts_and_supplies_the_key() {
     let tree = TempTree::new("key-cmd");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    configure_auth(
-        &tree,
-        "mode = \"bearer\"\ncommand = \"echo Password: >&2; read key; echo $key\"\n",
-    );
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
     let typed = tree.home().join("typed");
     std::fs::write(&typed, "key-from-command\n").unwrap();
 
-    let output = generate(&tree, port)
+    let auth = "[auth]\nmode = \"bearer\"\ncommand = \"echo Password: >&2; read key; echo $key\"\n";
+    let output = generate_with_auth(&tree, port, auth)
         .stdin(std::fs::File::open(typed).unwrap())
         .output()
         .unwrap();
@@ -628,10 +627,9 @@ fn the_key_command_prompts_and_supplies_the_key() {
 fn no_authentication_omits_the_authorization_header() {
     let tree = TempTree::new("no-auth");
     tree.stage_file("lib.rs", "fn main() {}\n");
-    configure_auth(&tree, "mode = \"none\"\n");
     let (port, server) = mock_server(vec![chat_response("Add lib module")]);
 
-    let output = generate(&tree, port)
+    let output = generate_with_auth(&tree, port, "[auth]\nmode = \"none\"\n")
         .env_remove("OPENAI_API_KEY")
         .output()
         .unwrap();
@@ -641,15 +639,19 @@ fn no_authentication_omits_the_authorization_header() {
     assert!(!requests[0].headers.contains("authorization:"));
 }
 
+// `generate` writes a config.toml for the other tests. Here there is none.
 #[test]
-fn a_missing_api_key_names_the_variable() {
-    let tree = TempTree::new("no-key");
+fn a_first_run_writes_the_default_files_and_names_the_missing_key() {
+    let tree = TempTree::new("first-run");
     tree.stage_file("lib.rs", "fn main() {}\n");
 
-    let output = generate(&tree, 1)
-        .env_remove("OPENAI_API_KEY")
+    let output = command(&tree, env!("CARGO_BIN_EXE_lede"))
+        .arg("generate")
         .output()
         .unwrap();
+
+    assert!(tree.config_dir().join("config.toml").is_file());
+    assert!(tree.config_dir().join("prompt.txt").is_file());
 
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());

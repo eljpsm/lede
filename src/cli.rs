@@ -28,11 +28,7 @@ pub enum Command {
         #[arg(short, long)]
         model: Option<String>,
 
-        /// OpenAI-compatible API base URL, overriding the configuration.
-        #[arg(long, value_name = "URL")]
-        base_url: Option<String>,
-
-        /// Read the system prompt from this file instead of the configured one.
+        /// Read the system prompt from this file instead of prompt.txt.
         #[arg(long, value_name = "FILE")]
         system_prompt: Option<PathBuf>,
     },
@@ -61,12 +57,10 @@ mod tests {
             Command::Generate {
                 hint,
                 model,
-                base_url,
                 system_prompt,
             } => {
                 assert!(hint.is_none());
                 assert!(model.is_none());
-                assert!(base_url.is_none());
                 assert!(system_prompt.is_none());
             }
             other => panic!("expected generate, got {other:?}"),
@@ -89,8 +83,6 @@ mod tests {
             "generate",
             "-m",
             "qwen2.5-coder",
-            "--base-url",
-            "http://localhost:11434/v1",
             "--system-prompt",
             "/tmp/prompt.txt",
             "a hint",
@@ -100,12 +92,10 @@ mod tests {
             Command::Generate {
                 hint,
                 model,
-                base_url,
                 system_prompt,
             } => {
                 assert_eq!(hint.as_deref(), Some("a hint"));
                 assert_eq!(model.as_deref(), Some("qwen2.5-coder"));
-                assert_eq!(base_url.as_deref(), Some("http://localhost:11434/v1"));
                 assert_eq!(system_prompt, Some(PathBuf::from("/tmp/prompt.txt")));
             }
             other => panic!("expected generate, got {other:?}"),

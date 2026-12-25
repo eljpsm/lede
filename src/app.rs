@@ -19,9 +19,8 @@ pub(crate) fn run(cli: Cli) -> ExitCode {
         Command::Generate {
             hint,
             model,
-            base_url,
             system_prompt,
-        } => generate(hint, model, base_url, system_prompt).map(|message| println!("{message}")),
+        } => generate(hint, model, system_prompt).map(|message| println!("{message}")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -64,7 +63,6 @@ fn report_file(loaded: &config::Loaded, file: &Path) {
 fn generate(
     hint: Option<String>,
     model: Option<String>,
-    base_url: Option<String>,
     system_prompt: Option<PathBuf>,
 ) -> anyhow::Result<String> {
     let change = git::staged_change()?;
@@ -76,9 +74,6 @@ fn generate(
     let mut config = loaded.config;
     if let Some(model) = model {
         config.model = model;
-    }
-    if let Some(base_url) = base_url {
-        config.base_url = base_url;
     }
 
     let authorization = auth::resolve(&config.auth)?;
