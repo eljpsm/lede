@@ -289,6 +289,7 @@ fn a_retry_that_stays_long_falls_back_to_truncation() {
     let output = lede(&tree, port, &[]);
 
     assert!(output.status.success());
+    assert!(stderr_of(&output).contains(long));
     let stdout = stdout_of(&output);
     let subject = stdout.lines().next().unwrap();
     assert!(subject.chars().count() <= 50, "subject too long: {subject}");

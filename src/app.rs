@@ -139,6 +139,7 @@ fn generate(
             }
         }
         if !format::subject_fits(&message.subject) {
+            eprintln!("lede: subject cut to fit, was: {}", message.subject);
             message.subject = format::truncate_subject(&message.subject);
         }
     }
